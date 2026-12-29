@@ -35,6 +35,6 @@ npm run android
 
 ## 合并后自动发版
 
-PR 合入 `main` 后，Android Release 工作流构建合并提交，签名并验签，然后在 [GitHub Releases](https://github.com/iiishop/PicGrab/releases) 发布 `PicGrab-0.1.N.apk`，标签为 `v0.1.N`。N 取工作流运行编号，Android versionCode 为 N + 1。关闭未合并的 PR 不发版，编号可能跳号。直接推送不触发。
+PR 合入 `main` 后，Android Release 工作流构建合并提交，签名并验签，然后在 [GitHub Releases](https://github.com/iiishop/PicGrab/releases) 发布 `PicGrab-0.1.N.apk`，标签为 `v0.1.N`。N 取工作流运行编号，Android versionCode 为 N + 1。关闭未合并的 PR 不发版，编号可能跳号。推送到 `main` 后按提交 SHA 查询本仓库已合入该分支的 PR。直接推送无匹配时只运行检查，最多等待 35 秒重查。查询出错时工作流失败，不签名或发布。
 
 发布使用仓库 Actions Secrets 中的 `PICGRAB_KEYSTORE_BASE64`（PKCS12，别名 picgrab）和 `PICGRAB_STORE_PASSWORD`。请保留同一签名和递增的版本号，避免影响覆盖安装。本地 debug 包签名不同，切换到发布包前需要卸载同包名的调试版，卸载会清除应用数据。
