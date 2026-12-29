@@ -138,12 +138,11 @@ export function Gallery({ photos, preview, press, origin, hiddenId, selected }: 
       {items.map((col, index) => (
         <div key={index}>
           {col.map(({ photo, ratio, number }) => {
+            // Reflow immediately. Animating positions leaves moving gaps under the next pointerdown.
             const intro = !reduced && first.has(photo.entryId)
             return (
               <motion.figure
                 key={photo.entryId}
-                layout={reduced ? false : 'position'}
-                layoutDependency={photos}
                 initial={
                   intro
                     ? origin
@@ -155,7 +154,6 @@ export function Gallery({ photos, preview, press, origin, hiddenId, selected }: 
                 transition={{
                   ...transition(reduced),
                   delay: intro ? (number - 1) * 0.04 : 0,
-                  layout: transition(reduced),
                 }}
                 className={
                   hiddenId != null && (selected ? selected.has(photo.entryId) : hiddenId === photo.entryId)

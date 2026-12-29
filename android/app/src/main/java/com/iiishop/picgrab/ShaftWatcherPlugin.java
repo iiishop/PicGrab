@@ -174,6 +174,7 @@ public class ShaftWatcherPlugin extends Plugin {
     }
 
     private void run(PluginCall call, Action action) {
+        android.os.Trace.beginSection("PicGrab." + call.getMethodName());
         try {
             JSObject data = action.run();
             if (data == null) call.resolve();
@@ -186,6 +187,8 @@ public class ShaftWatcherPlugin extends Plugin {
             call.reject("请允许访问所有照片", "PERMISSION");
         } catch (Exception e) {
             call.reject("图库或存储操作失败，请检查权限和可用空间后重试", "STORAGE");
+        } finally {
+            android.os.Trace.endSection();
         }
     }
 

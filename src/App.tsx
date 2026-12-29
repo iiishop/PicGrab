@@ -41,6 +41,7 @@ export default function App() {
   const [savingComputer, setSavingComputer] = useState(false)
   const [source, preview] = useState<Source>()
   const [selected, select] = useState<Map<number, PicGrabPhoto>>()
+  const selectionVersion = useRef(0)
   const [press, sort] = useState<Press>()
   const [creation, create] = useState<Creation>()
   const [settings, configure] = useState(false)
@@ -183,12 +184,17 @@ export default function App() {
       expand(false)
       return
     }
+    if (lib.processing) return
     const timer = setTimeout(
       () => record((r) => r.filter((t) => t.end > Date.now())),
       Math.max(0, records.at(-1)!.end - Date.now()),
     )
     return () => clearTimeout(timer)
-  }, [records])
+  }, [records, lib.processing])
+  useLayoutEffect(() => {
+    if (!lib.processing)
+      record((list) => list.map((r) => ({ ...r, end: Date.now() + (reduced ? 3100 : 3500) })))
+  }, [lib.processing])
   useEffect(() => {
     function back(e: Event) {
       if ((e instanceof KeyboardEvent && (e.key !== 'Escape' || e.isComposing)) || (press && !creation))
@@ -235,19 +241,25 @@ export default function App() {
         <TimeForm lib={lib} found={() => tell('found')} />
       </main>
     )
-  const blocked = busy || !!lib.error
+  const blocked = (busy && !lib.processing) || !!lib.error
+  function startSort(next: Press) {
+    selectionVersion.current++
+    sort(next)
+  }
   function commit(choice: SortChoice, done: (ok: boolean) => void) {
     if (!press || blocked || document.hidden) return done(false)
     const { photo, batch } = press
     const { folder, action } = choice
     const before = feed.current?.scrollTop ?? 0
-    warn('')
-    void run(async () => {
-      const { succeeded, failed } = await commitBatch(store, batch ?? [photo], choice, lib.scope)
-      done(succeeded.length > 0)
-      if (batch) {
-        select(failed.length ? new Map(failed.map(({ photo }) => [photo.entryId, photo])) : undefined)
-        if (failed.length) warn(`成功 ${succeeded.length} 张，失败 ${failed.length} 张`)
+    const photos = batch ?? [photo]
+    const version = ++selectionVersion.current
+    const accepted = lib.enqueue(async () => {
+      const { succeeded, failed } = await commitBatch(store, photos, choice, lib.scope)
+      if (succeeded.length && version === selectionVersion.current) done(true)
+      if (batch && failed.length) {
+        if (version === selectionVersion.current)
+          select(new Map(failed.map(({ photo }) => [photo.entryId, photo])))
+        warn(`成功 ${succeeded.length} 张，失败 ${failed.length} 张`)
       }
       if (succeeded.length) {
         const first = succeeded[0]
@@ -282,13 +294,16 @@ export default function App() {
           scroll: batch ? { before, directoryId, deferred } : undefined,
         }
         const keys = new Set(succeeded.map((r) => r.key))
-        if (action !== 'copy') lib.remove(succeeded.map((r) => r.photo))
         record((list) => [item, ...list.filter((r) => !r.entries.some((entry) => keys.has(entry.key)))])
       }
-      await refresh()
       const permission = failed.find((f) => (f.error as { code?: string })?.code === 'PERMISSION')
       if (permission || (!batch && failed.length)) throw (permission ?? failed[0]).error
     }, warn)
+    if (!accepted) return done(false)
+    warn('')
+    sort(undefined)
+    select(undefined)
+    if (action !== 'copy') lib.remove(photos)
   }
   function undo(item: Receipt) {
     if (Date.now() >= item.end || busy) return
@@ -366,19 +381,31 @@ export default function App() {
             <h1 className="directory-path" title={path}>
               {path}
             </h1>
+            {lib.processing && <small role="status">正在处理…</small>}
             {selected ? (
-              <button className="select-mode" disabled={busy} onClick={() => select(undefined)}>
+              <button className="select-mode" disabled={blocked} onClick={() => select(undefined)}>
                 取消 · {selected.size} 张
               </button>
             ) : (
               <>
                 {!!state.photos.length && (
-                  <button className="select-mode" disabled={blocked} onClick={() => select(new Map())}>
+                  <button
+                    className="select-mode"
+                    disabled={blocked}
+                    onClick={() => {
+                      selectionVersion.current++
+                      select(new Map())
+                    }}
+                  >
                     多选
                   </button>
                 )}
-                <small className={state.watching ? 'live' : ''}>{state.watching ? '监听中' : '未就绪'}</small>
-                <button aria-label="设置" onClick={() => configure(true)}>
+                {!lib.processing && (
+                  <small className={state.watching ? 'live' : ''}>
+                    {state.watching ? '监听中' : '未就绪'}
+                  </small>
+                )}
+                <button disabled={busy} aria-label="设置" onClick={() => configure(true)}>
                   设置
                 </button>
               </>
@@ -400,9 +427,8 @@ export default function App() {
               </button>
             ))}
           </div>
-          <motion.section
+          <section
             className="scroll"
-            layoutScroll
             ref={feed}
             onScroll={(e) => read(e.currentTarget.scrollTop > 8)}
           >
@@ -439,7 +465,7 @@ export default function App() {
                     : preview
                 }
                 hiddenId={press?.photo.entryId}
-                press={!blocked ? sort : undefined}
+                press={!blocked ? startSort : undefined}
               />
             ) : (
               <div className="empty">
@@ -457,7 +483,7 @@ export default function App() {
                 )}
               </div>
             )}
-          </motion.section>
+          </section>
           {(incoming > 0 || message) && (
             <button
               className={message.startsWith('已移至') ? 'news folder-news' : 'news'}
@@ -587,7 +613,7 @@ export default function App() {
                 ? undefined
                 : (p) => {
                     preview(undefined)
-                    if (!blocked) sort(p)
+                    if (!blocked) startSort(p)
                   }
             }
           />
