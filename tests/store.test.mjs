@@ -180,3 +180,38 @@ test('folder drag rechecks nested conflicts, keeps both archives and protects re
   assert.equal((await at('a/x')).photoCount, 2)
   assert.equal(await at('B/a'), undefined)
 })
+
+test('one gesture validates both edges and only queues the final folder', async () => {
+  const s = createMockPicGrabStore([{
+    mediaId: 1, uri: 'sample', displayName: 'test.png', width: 1, height: 1, addedAtMs: 90000,
+  }])
+  await s.initialize({ initialTimeMs: 60000 })
+  await s.importDirectories({ paths: ['甲/头像/深层', '乙/头像'] })
+  const { directories } = await s.listDirectories()
+  const id = path => directories.find(d => d.relativePath === path).id
+  const sort = (path, via) => s.sortPhoto({ entryId: 1, targetDirectoryId: id(path), viaDirectoryId: via && id(via) })
+  const calls = []
+  globalThis.__picgrabMockTransfer = { enqueue: (_, __, path) => calls.push(path), cancel: () => calls.push(null) }
+  try {
+    await assert.rejects(sort('甲/头像'))
+    await assert.rejects(sort('甲/头像', '乙'))
+    await assert.rejects(sort('甲/头像/深层', '甲/头像'))
+    await s.deferPhoto({ entryId: 1 })
+    const move = await sort('甲/头像', '甲')
+    assert.equal(move.fromDirectoryId, null)
+    assert.equal(move.wasDeferred, true)
+    const undo = { entryId: 1, expectedDirectoryId: id('甲/头像'), restoreDirectoryId: null,
+      restoreDeferred: true, decrementDirectoryId: id('甲/头像'), viaDirectoryId: id('甲') }
+    await assert.rejects(s.undoMove({ ...undo, viaDirectoryId: id('乙') }))
+    await s.undoMove(undo)
+    assert.equal((await s.bootstrap()).deferredCount, 1)
+    await sort('乙/头像', '乙')
+    assert.deepEqual(calls, ['甲/头像', null, '乙/头像'])
+    for (const d of (await s.listDirectories()).directories) {
+      assert.equal(d.sortCount, Number(d.relativePath === '乙/头像'))
+      assert.equal(d.photoCount, d.sortCount)
+    }
+  } finally {
+    delete globalThis.__picgrabMockTransfer
+  }
+})

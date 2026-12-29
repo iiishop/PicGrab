@@ -2,6 +2,8 @@
 # dependencies = ["playwright"]
 # ///
 """uv run tests/dock.py [video-directory] · Chromium touch input, synthetic images."""
+import socket
+import time
 import subprocess
 import sys
 from pathlib import Path
@@ -9,17 +11,23 @@ from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
 
-def exercise(page, reduced=False):
+def exercise(page, reduced=False, children=False):
     page.goto("http://127.0.0.1:5232")
     expect(page.locator(".primary")).to_be_visible()
-    page.evaluate("""async () => {
+    page.evaluate("""async children => {
         const {picGrabStore:s} = await import('/src/native/picgrabPlugin.ts')
         const names = ['星海','山岚','云间','夏日','月光','花火','青空','冬雪','晨曦','湖畔','夜景','风铃','森林','海岸','小径','雨季']
         window.add = async n => {
             await s.importDirectories({paths:names.slice(0,n)})
             if(n>6) { s.simulateVisibility(1,false); s.simulateVisibility(1,true) }
         }
-        await add(6)
+        if (children) {
+            await s.importDirectories({paths:['甲/头像/甲/头像','甲/头像/乙/头像']})
+            window.store = s
+            window.calls = []
+            const sort = s.sortPhoto
+            s.sortPhoto = o => { calls.push(o); return sort(o) }
+        } else await add(6)
         for(let i=1;i<=8;i++){
           const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 240"><defs><linearGradient id="sky" x2="0" y2="1"><stop stop-color="hsl('+i*42+',48%,53%)"/><stop offset="1" stop-color="#fee3c2"/></linearGradient></defs><rect width="200" height="240" fill="url(#sky)"/><circle cx="'+(40+i*14)+'" cy="80" r="30" fill="#fff6d7"/><path d="M0 170L84 110L200 176V240H0Z" fill="#253456" opacity=".52"/><path d="M0 210L160 135L200 160V240H0Z" fill="#263049"/></svg>'
           s.simulateSave({mediaId:i, addedAtMs:Date.now(), width:200, height:240,
@@ -34,7 +42,7 @@ def exercise(page, reduced=False):
             dot.style.left=e.clientX-13+'px'
             dot.style.top=e.clientY-13+'px'
           },true)
-    }""")
+    }""", children)
     page.locator(".primary").click()
     session = page.context.new_cdp_session(page)
     pause = page.wait_for_timeout
@@ -83,6 +91,104 @@ def exercise(page, reduced=False):
         if name == "云间" and len(sys.argv) > 1:
             mode = "reduced" if reduced else "default"
             page.screenshot(path=Path(sys.argv[1]) / f"dock-{mode}.png")
+
+    if children:
+        def begin(name, count, right=False):
+            expect(page.locator(".directory-strip button")).to_have_count(count+1)
+            box = page.locator(".photo").first.bounding_box()
+            send("Start", (378, 310) if right else (box["x"] + box["width"]/2, box["y"] + box["height"]/2))
+            expect(page.locator(".spoke")).to_have_count(count+1)
+            pause(530)
+            drop = page.locator(f'.drop[aria-label="{name}"]')
+            rect = drop.bounding_box()
+            x, y = rect["x"] + rect["width"]/2, rect["y"] + rect["height"]/2
+            move(x, y, 1 if right else 6)
+            return y
+
+        def opened():
+            expect(page.locator(".dock-shade")).to_have_css("opacity", "1")
+            mini = page.locator(".safe > .mini").bounding_box()
+            assert mini["x"] >= 0 and mini["x"] + mini["width"] < 274, mini
+            expect(page.locator(".dock-item")).to_have_text(["头像"])
+            expect(hit).to_have_count(0)
+
+        def select(y):
+            move(390, y, 9)
+            expect(hit).to_have_text("头像")
+            expect(page.locator(".drop.hit")).to_have_count(0)
+
+        def add_paths(paths):
+            page.evaluate("""async paths => {
+                await store.importDirectories({paths})
+                store.simulateVisibility(1,false)
+                store.simulateVisibility(1,true)
+            }""", paths)
+            pause(400)
+
+        pause(500)
+        begin("甲", 1)
+        opened()
+        expect(page.locator(".drop.hit")).to_have_attribute("aria-label", "甲")
+        finish()
+        expect(page.locator(".photo")).to_have_count(7)
+        y = begin("甲", 1)
+        opened()
+        select(y)
+        expect(page.locator(".destination span")).to_have_text("甲")
+        finish()
+        expect(page.locator(".photo")).to_have_count(6)
+        expect(page.locator("aside")).to_contain_text("甲/头像")
+        assert page.evaluate("calls.length") == 2
+        page.locator("aside").get_by_text("撤销").first.click()
+        expect(page.locator(".photo")).to_have_count(7)
+        add_paths(["乙/头像/甲/头像", "乙/头像/乙/头像", "丙"])
+        y = begin("乙", 3)
+        opened()
+        select(y)
+        finish()
+        expect(page.locator("aside")).to_contain_text("乙/头像")
+        y = begin("甲", 3)
+        opened()
+        move(234, y, 6)
+        expect(page.locator(".hit")).to_have_count(0)
+        finish()
+        y = begin("甲", 3)
+        pause(55)
+        move(30, y)
+        expect(page.locator(".dock-shade")).to_have_css("opacity", "0")
+        move(218, y, 6)
+        opened()
+        select(y)
+        finish("Cancel")
+        assert page.evaluate("calls.length") == 3
+        expect(page.locator(".photo")).to_have_count(6)
+        y = begin("乙", 3, right=True)
+        opened()
+        expect(page.locator(".drop.hit")).to_have_attribute("aria-label", "乙")
+        finish()
+        expect(page.locator("aside")).to_contain_text("已归档到 乙")
+        assert page.evaluate("calls.at(-1).viaDirectoryId == null")
+        page.locator("aside").get_by_text("撤销").first.click()
+        expect(page.locator(".photo")).to_have_count(6)
+        add_paths([f"丙/子目录{i}" for i in range(16)])
+        begin("丙", 3, right=True)
+        expect(page.locator(".dock-shade")).to_have_css("opacity", "1")
+        for edge, name in [(741, "子目录15"), (90, "子目录0")]:
+            move(350, edge, 8)
+            expect(hit).to_have_text(name)
+        finish("Cancel")
+        assert page.evaluate("calls.length") == 4
+        # Enter a deep scope, then choose between identically named grandchildren.
+        page.locator("[data-folder]").filter(has_text="乙").click()
+        page.locator("[data-folder]").filter(has_text="头像").click()
+        pause(500)
+        y = begin("乙", 2)
+        opened()
+        select(y)
+        finish()
+        expect(page.locator("aside")).to_contain_text("乙/头像/乙/头像")
+        assert page.evaluate("calls.length") == 5
+        return
 
     def middle_row():
         load(7)
@@ -196,17 +302,26 @@ if __name__ == "__main__":
     server = subprocess.Popen(["node", "node_modules/vite/bin/vite.js", "--host", "127.0.0.1",
                                "--port", "5232", "--strictPort"], cwd=Path(__file__).resolve().parents[1])
     try:
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                with socket.create_connection(("127.0.0.1", 5232), timeout=1):
+                    break
+            except OSError:
+                if server.poll() is not None or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
         with sync_playwright() as pw:
             browser = pw.chromium.launch()
             size = {"width": 412, "height": 915}
             video = {"record_video_dir": sys.argv[1], "record_video_size": size} if len(sys.argv) > 1 else {}
             try:
-                for reduced in (True, False):
+                for children, reduced in [(True, False), (True, True), (False, True), (False, False)]:
                     page = browser.new_page(viewport=size, has_touch=True, is_mobile=True,
                                             reduced_motion="reduce" if reduced else "no-preference",
                                             **({} if reduced else video))
                     page.set_default_timeout(4500)
-                    exercise(page, reduced)
+                    exercise(page, reduced, children)
                     page.close()
             finally:
                 browser.close()

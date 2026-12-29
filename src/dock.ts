@@ -11,17 +11,17 @@ import {
   type Target,
 } from './targets'
 
-// One instance per captured pointer. Geometry and directory order stay frozen until release.
+// Geometry and directory order stay frozen for each trigger during the gesture.
 export function dock(
   root: HTMLElement,
   start: Point,
   targets: Target[],
+  hub: Target,
   rows: Target[],
   reduced: boolean,
   highlight: (t?: Target) => void,
   onEngaged?: (engaged: boolean) => void,
 ) {
-  const hub = targets.find((t) => t.more)!
   const g = dockGeometry(hub, innerWidth, root.clientHeight, rows.length)
   const shade = root.querySelector<HTMLElement>('.dock-shade')!
   const spokes = root.querySelectorAll<HTMLElement>('.spoke')
@@ -40,7 +40,10 @@ export function dock(
   let approaching = false
   let lastMove = 0
   const pic = root.querySelector<HTMLElement>('.mini')!
-  const shift = Math.min(0, g.pivot - 90 - pic.offsetLeft - pic.offsetWidth / 2)
+  // For left-side bubbles the preview fits between the bubble and the list.
+  const center = pic.offsetLeft + pic.offsetWidth / 2
+  const previewX = g.pivot < 130 ? Math.min(g.left - 70, g.pivot + 90) : g.pivot - 90
+  const shift = previewX - center
   let ordinary: Target | undefined
   let lastEngaged = false
 
@@ -78,6 +81,8 @@ export function dock(
         return
       }
       if (t === hub) {
+        node.style.opacity = ''
+        node.style.filter = ''
         node.style.transform = 'translateX(' + (pivot - hub.x) + 'px)'
         return
       }
@@ -145,13 +150,22 @@ export function dock(
     }
   }
   return {
+    hub,
     move(p: Point, selected?: Target) {
       finger = p
       const pivot = hub.x + (g.pivot - hub.x) * progress
       const nearPivot = distance(p, { x: pivot, y: hub.y }) <= 30
-      if (open && p.x < pivot - 36) open = false
+      const inTrigger = distance(p, hub) <= 38
+      // A left-hand trigger can sit against the edge. A vertical retreat
+      // also collapses it without crossing the diagonal corridor to the list.
+      const across = clamp((p.x - pivot) / (g.left - pivot))
+      const edge = p.y < hub.y ? g.top : g.bottom
+      const retreat = hub.folder && p.x < g.left &&
+        Math.abs(p.y - hub.y) > 54 + across * Math.abs(edge - hub.y)
+      if (open && (p.x < pivot - 36 || retreat)) open = false
       else if (!open && ((selected === hub && distance(p, hub) <= 36) || (progress > 0.2 && nearPivot))) {
         open = true
+        if (progress < 0.18) offset = 0
         armed = false
         readyAt = undefined
         approaching = true
@@ -171,7 +185,10 @@ export function dock(
       updateHit()
       syncEngaged()
       schedule()
-      return open ? rows[index] : progress < 0.18 ? ordinary : undefined
+      if (!open) return progress < 0.18 ? ordinary : undefined
+      if (index >= 0) return rows[index]
+      if (hub.folder && (nearPivot || (!armed && inTrigger))) return hub
+      return undefined
     },
     engaged: () => open || progress >= 0.18,
     goal: () => items[index],
