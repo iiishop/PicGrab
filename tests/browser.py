@@ -9,6 +9,41 @@ from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
 
+def check_style(browser):
+    page = browser.new_page(viewport={"width": 1440, "height": 900})
+    page.goto("http://127.0.0.1:5231")
+    card = page.locator(".welcome")
+    action = card.locator(".primary")
+    expect(card).to_have_css("border-radius", "24px")
+    expect(card).to_have_css("padding", "32px")
+    expect(action).to_have_css("background-color", "rgb(0, 113, 227)")
+    assert set(
+        action.evaluate("el => getComputedStyle(el).transitionDuration.split(', ')")
+    ) == {"0.5s"}
+    action.hover()
+    expect(action).to_have_css("background-color", "rgb(0, 119, 237)")
+    expect(action).to_have_css("transform", "matrix(1, 0, 0, 1, 0, -2)")
+    field = card.locator("input[type=date]")
+    before = field.bounding_box()
+    page.keyboard.press("Tab")
+    expect(field).to_be_focused()
+    expect(field).to_have_css("outline-width", "2px")
+    assert field.bounding_box() == before
+    page.emulate_media(reduced_motion="reduce")
+    expect(action).to_have_css("transition-duration", "0s")
+    expect(action).to_have_css("transform", "none")
+    action.click()
+    expect(page.locator(".selector")).to_be_visible()
+    expect(page.locator(".panel header").first).to_have_css("height", "48px")
+    expect(page.locator("main")).to_have_css("max-width", "1080px")
+    page.locator(".selector").click()
+    expect(page.get_by_role("button", name="取消")).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(page.locator(".sheet")).to_have_count(0)
+    expect(page.locator(".selector")).to_be_focused()
+    page.close()
+
+
 def exercise(page):
     page.goto("http://127.0.0.1:5231")
     page.locator(".primary").click()
@@ -35,6 +70,7 @@ def exercise(page):
         }
     }""")
     expect(page.locator("figure")).to_have_count(12)
+    expect(page.locator(".photo").first).to_have_css("border-radius", "18px")
     page.locator(".scroll").first.evaluate("node => node.scrollTop = 360")
     page.wait_for_function("document.querySelector('.scroll').scrollTop === 360")
     page.evaluate("requestAnimationFrame(()=>requestAnimationFrame(()=>save(13)))")
@@ -57,6 +93,16 @@ def exercise(page):
     assert page.evaluate("calls") == 1
     expect(page.locator("figure")).to_have_count(13)
     expect(page.locator("aside")).to_have_count(0)
+    page.get_by_role("alert").click()
+    page.locator(".photo").first.click()
+    expect(page.locator(".viewer")).to_have_css("background-color", "rgb(0, 0, 0)")
+    page.keyboard.press("Escape")
+    expect(page.locator(".viewer")).to_have_count(0)
+    page.locator("nav button").last.click()
+    expect(page.locator(".folder")).to_have_css("border-radius", "24px")
+    expect(page.locator("nav [aria-pressed=true]")).to_have_css(
+        "color", "rgb(29, 29, 31)"
+    )
 
 
 if __name__ == "__main__":
@@ -75,6 +121,7 @@ if __name__ == "__main__":
     try:
         with sync_playwright() as pw:
             browser = pw.chromium.launch()
+            check_style(browser)
             exercise(
                 browser.new_page(
                     viewport={"width": 412, "height": 915},

@@ -1,6 +1,6 @@
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { useEffect, useRef, useState } from 'react'
-import { Crane } from './Crane'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { transition } from './transition'
 import { Create, TimeForm, type Creation } from './Forms'
 import { Folders, type Path } from './Folders'
 import { Gallery, Preview, src, type Source, type Press } from './Gallery'
@@ -30,6 +30,10 @@ export default function App() {
   const { state, ready, stopped, busy, run, refresh } = lib
   const theme = state?.themes.find((t) => t.id === state.activeThemeId)
   const modal = !!(source || press || creation || settings || sheet)
+  const opener = useRef<HTMLElement | null>(null)
+  useLayoutEffect(() => {
+    if (!modal) opener.current?.focus({ preventScroll: true })
+  }, [modal])
   useEffect(() => {
     // Install before pointerdown so WebView keeps the first move cancelable.
     const prevent = (e: TouchEvent) => {
@@ -88,7 +92,7 @@ export default function App() {
   if (stopped || !state)
     return (
       <main className="empty">
-        <Crane grounded />
+        <strong className="brand">PicGrab</strong>
         <p>{lib.error || (stopped ? '监听中断，请检查照片访问权限' : '补扫中…')}</p>
         {(stopped || lib.error) && (
           <button disabled={busy} className="primary" onClick={lib.retry}>
@@ -125,7 +129,7 @@ export default function App() {
       }
       lib.remove(photo)
       done(true)
-      const item = { photo, folder, theme, id: ++sequence, end: Date.now() + (reduced ? 3100 : 3150) }
+      const item = { photo, folder, theme, id: ++sequence, end: Date.now() + (reduced ? 3100 : 3500) }
       record((list) => [item, ...list])
       await refresh()
     })
@@ -148,7 +152,15 @@ export default function App() {
   const incoming = lib.incoming
   return (
     <>
-      <main inert={modal}>
+      <main
+        inert={modal}
+        onFocusCapture={(event) => {
+          opener.current = event.target
+        }}
+        className={
+          records.length || incoming || message || tab || !state.photos.length ? 'neutral-tabs' : undefined
+        }
+      >
         {lib.error && (
           <button role="alert" onClick={() => run(refresh)}>
             {lib.error} · 重试刷新
@@ -167,14 +179,28 @@ export default function App() {
         )}
         <div className="panel" hidden={tab}>
           <header>
-            <Crane />
-            <button className="selector" onClick={() => pick(true)}>
+            <button
+              aria-haspopup="dialog"
+              aria-expanded={sheet}
+              className="selector"
+              onClick={() => pick(true)}
+            >
               <span>{theme?.name ?? (state.themes.length ? '选择主题' : '新建主题')}</span>
-              <i style={{ transform: sheet ? 'rotate(180deg)' : 'none' }}>▾</i>
+              <i style={{ transform: sheet ? 'rotate(180deg)' : 'none' }} aria-hidden="true">
+                <svg width="12" height="8" viewBox="0 0 12 8">
+                  <path
+                    d="M1 1.5 6 6.5 11 1.5"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              </i>
             </button>
-            <small className="live">{state.watching ? '◆ 监听中' : '未就绪'}</small>
+            <small className={state.watching ? 'live' : ''}>{state.watching ? '监听中' : '未就绪'}</small>
             <button aria-label="设置" onClick={() => configure(true)}>
-              ⚙︎
+              设置
             </button>
           </header>
           <motion.section
@@ -184,10 +210,10 @@ export default function App() {
             onScroll={(e) => read(e.currentTarget.scrollTop > 8)}
           >
             <h2>
-              待分拣 <span key={state.photos.length}>{state.photos.length}</span> 张
+              待分拣 <span key={state.photos.length}>{state.photos.length} 张</span>
             </h2>
             <p className="tip">
-              {theme ? '长按拖到文件夹，向下拖仅从本主题隐藏' : '先选一个主题，再长按图片分拣'}
+              {theme ? '长按归档，向下拖仅在当前主题隐藏。' : '先选一个主题，再长按图片分拣'}
             </p>
             {state.photos.length ? (
               <Gallery
@@ -199,7 +225,7 @@ export default function App() {
               />
             ) : (
               <div className="empty">
-                <Crane grounded />
+                <strong className="brand">PicGrab</strong>
                 <p>{theme ? '这个主题暂时没有待分拣图片' : '还没有待分拣图片'}</p>
                 <button className="primary" onClick={() => pick(true)}>
                   {theme ? '切换主题' : state.themes.length ? '选择主题' : '新建主题'}
@@ -231,11 +257,37 @@ export default function App() {
             inbox={() => switchTab(false)}
           />
         </div>
-        <nav className={tab ? 'second' : ''}>
+        <nav aria-label="主导航">
           <button aria-pressed={!tab} onClick={() => switchTab(false)}>
+            <svg
+              aria-hidden="true"
+              width="22"
+              height="22"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.7"
+            >
+              <rect x="3" y="3" width="7" height="7" rx="2" />
+              <rect x="14" y="3" width="7" height="7" rx="2" />
+              <rect x="3" y="14" width="7" height="7" rx="2" />
+              <rect x="14" y="14" width="7" height="7" rx="2" />
+            </svg>
             分拣
           </button>
           <button aria-pressed={tab} onClick={() => switchTab(true)}>
+            <svg
+              aria-hidden="true"
+              width="22"
+              height="22"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.7"
+            >
+              <path d="M2 7Q2 4 5 4H9L12 7H19Q22 7 22 10V17Q22 20 19 20H5Q2 20 2 17Z" />
+              <path d="M2 10H22" />
+            </svg>
             文件夹
           </button>
         </nav>
@@ -267,8 +319,8 @@ export default function App() {
             className="page"
             initial={{ opacity: 0, x: reduced ? 0 : 12 }}
             animate={{ opacity: 1, x: 0 }}
-            exit={{ opacity: 0, x: reduced ? 0 : 12, transition: { duration: 0.14 } }}
-            transition={{ duration: reduced ? 0.1 : 0.18 }}
+            exit={{ opacity: 0, x: reduced ? 0 : 12 }}
+            transition={transition(reduced)}
           >
             <TimeForm
               lib={lib}
@@ -282,11 +334,14 @@ export default function App() {
           <motion.div
             key="themes"
             className="veil"
+            role="dialog"
+            aria-modal="true"
+            aria-label="选择主题"
             inert={!!creation}
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            transition={{ duration: 0.14 }}
+            transition={transition(reduced)}
             onClick={(e) => {
               if (!busy && e.target === e.currentTarget) pick(false)
             }}
@@ -295,12 +350,14 @@ export default function App() {
               className="sheet"
               initial={slide(16)}
               animate={{ y: 0, opacity: 1 }}
-              exit={{ ...slide(16), transition: { duration: 0.14 } }}
-              transition={{ duration: reduced ? 0.1 : 0.18 }}
+              exit={slide(16)}
+              transition={transition(reduced)}
             >
               <header>
                 <h1>选择主题</h1>
-                <button onClick={() => !busy && pick(false)}>取消</button>
+                <button autoFocus onClick={() => !busy && pick(false)}>
+                  取消
+                </button>
               </header>
               <section>
                 {(problem || lib.selectionError) && <p role="alert">{problem || lib.selectionError}</p>}
@@ -324,7 +381,7 @@ export default function App() {
                 ))}
               </section>
               <button
-                className="add"
+                className="add primary"
                 disabled={busy}
                 onClick={() => create({ siblings: state.themes, select: true })}
               >

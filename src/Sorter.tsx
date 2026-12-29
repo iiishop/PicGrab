@@ -1,3 +1,4 @@
+import { easing as ease } from './transition'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useReducedMotion } from 'motion/react'
@@ -14,8 +15,6 @@ type Props = {
   commit: (folder: Subfolder | undefined, done: (success: boolean) => void) => void
   covered: boolean
 }
-const ease = 'cubic-bezier(.23,1,.32,1)'
-const travel = 'cubic-bezier(.77,0,.175,1)'
 const shift = (a: Point, b: Point) => `translate(${b.x - a.x}px,${b.y - a.y}px)`
 const pos = (p: Point) => ({ left: p.x, top: p.y })
 const label = (t: Target) => t.folder?.name ?? (t.more ? '更多' : '不属于此主题')
@@ -24,9 +23,18 @@ function short(name: string) {
 }
 export function FolderIcon() {
   return (
-    <svg width="18" height="15" viewBox="0 0 20 16" aria-hidden>
-      <path fill="currentColor" d="M1 1H8L10 3H19V15H1Z" />
-      <path fill="#fff" opacity=".38" d="M1 5H19L1 15Z" />
+    <svg
+      width="20"
+      height="18"
+      viewBox="0 0 24 22"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.65"
+      strokeLinejoin="round"
+      aria-hidden
+    >
+      <path d="M2 6Q2 3 5 3H9L12 6H19Q22 6 22 9V16Q22 19 19 19H5Q2 19 2 16Z" />
+      <path d="M2 9H22" />
     </svg>
   )
 }
@@ -57,13 +65,13 @@ function depart(image: HTMLElement, goal: HTMLElement, archive: boolean, reduced
   }
   const drop = copy(goal, d),
     pic = copy(image, s)
-  const duration = reduced ? 100 : archive ? 200 : 180
+  const duration = reduced ? 100 : 500
   if (!reduced) {
     pic.animate(
       archive
         ? arc(s, d, { x: innerWidth / 2, y: innerHeight / 2 })
         : [{ transform: 'none' }, { transform: 'translateY(28px) scale(.72)' }],
-      { duration, easing: archive ? travel : ease, fill: 'forwards' },
+      { duration, easing: ease, fill: 'forwards' },
     )
     if (archive)
       drop.animate(
@@ -73,17 +81,17 @@ function depart(image: HTMLElement, goal: HTMLElement, archive: boolean, reduced
           { transform: 'scale(.99,1.02)', offset: 0.7 },
           { transform: 'scale(1)' },
         ],
-        { delay: 140, duration: 210 },
+        { delay: 440, duration: 210 },
       )
   }
-  const delay = archive && !reduced ? 160 : 0
+  const delay = archive && !reduced ? 400 : 0
   pic.animate([{ opacity: 1 }, { opacity: 0 }], {
     delay,
     duration: duration - delay,
     fill: 'forwards',
   }).onfinish = () => pic.remove()
   drop.animate([{ opacity: 1 }, { opacity: 0 }], {
-    delay: delay ? 300 : 0,
+    delay: delay ? 600 : 0,
     duration: delay ? 50 : duration,
     fill: 'forwards',
   }).onfinish = () => drop.remove()
@@ -159,17 +167,17 @@ export function Sorter({ press, theme, folders, close, create, commit, covered }
     const rect = node.getBoundingClientRect()
     const visible = {
       x: rect.left + rect.width / 2,
-      y: (Math.max(rect.top, 60) + Math.min(innerHeight - 60, rect.bottom)) / 2,
+      y: (Math.max(rect.top, 48) + Math.min(innerHeight - 64, rect.bottom)) / 2,
     }
     const from = shift(layout, visible)
     const size = Math.min(Math.max(rect.width, rect.height), innerHeight - 120) / 56
     pic.current.animate(
       [
         { transform: from + ' scale(' + size + ')' },
-        { transform: from + ' translateY(-4px) scale(' + size * 1.03 + ')', offset: 0.47 },
+        { transform: from + ' translateY(-4px) scale(' + size * 1.03 + ')', offset: 0.2 },
         { transform: 'none' },
       ],
-      { duration: 210, easing: 'linear' },
+      { duration: 500, easing: ease },
     )
   }, [layout])
   useLayoutEffect(() => {
@@ -298,10 +306,7 @@ export function Sorter({ press, theme, folders, close, create, commit, covered }
                       width="16"
                       height="76"
                     >
-                      <path
-                        d="M0 0Q14 36 0 76H16Q2 36 16 0Z"
-                        fill={t.angle === 180 ? '#fae1ce' : '#dce9df'}
-                      />
+                      <path d="M0 0Q14 36 0 76H16Q2 36 16 0Z" fill="var(--color-card-white)" />
                     </svg>
                   )}
                   <div className="bud" style={{ '--from': shift(t, layout) } as React.CSSProperties}>

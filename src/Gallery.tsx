@@ -1,3 +1,4 @@
+import { transition } from './transition'
 import { Capacitor } from '@capacitor/core'
 import { motion, useReducedMotion } from 'motion/react'
 import { useLayoutEffect, useRef, useState, type PointerEvent } from 'react'
@@ -122,22 +123,19 @@ export function Gallery({ photos, preview, press, origin, hiddenId }: Props) {
                   intro
                     ? origin
                       ? { opacity: 0, y: origin.y - 160, scale: 0.85 }
-                      : { opacity: 0, y: 10, rotate: number % 2 ? -3 : 3, scale: 0.96 }
+                      : { opacity: 0, y: 10, scale: 0.98 }
                     : { opacity: 0 }
                 }
                 animate={{ opacity: 1, y: 0, rotate: 0, scale: 1 }}
                 transition={{
-                  ...(intro
-                    ? origin
-                      ? { duration: 0.18, delay: (number - 1) * 0.03 }
-                      : { type: 'spring', stiffness: 260, damping: 26, delay: (number - 1) * 0.04 }
-                    : { duration: reduced ? 0.1 : 0.16 }),
-                  layout: { duration: 0.18, ease: [0.23, 1, 0.32, 1] },
+                  ...transition(reduced),
+                  delay: intro ? (number - 1) * 0.04 : 0,
+                  layout: transition(reduced),
                 }}
                 className={hiddenId === photo.mediaId ? 'placeholder' : undefined}
               >
                 <button
-                  className="paper"
+                  className="photo"
                   onContextMenu={(e) => e.preventDefault()}
                   onPointerDown={(e) => begin(e, photo)}
                   onClick={(e) => {
@@ -178,7 +176,7 @@ export function Preview({
       : {
           x: c.x - innerWidth / 2,
           y: c.y - innerHeight / 2,
-          scale: (r.width * 0.94) / ((photo.width || 1) * scale),
+          scale: r.width / ((photo.width || 1) * scale),
         }
   return (
     <motion.div
@@ -186,14 +184,14 @@ export function Preview({
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
-      transition={{ duration: reduced ? 0.1 : 0.18 }}
+      transition={transition(reduced)}
     >
       <motion.div
         className="full"
         initial={small}
         animate={{ opacity: 1, x: 0, y: 0, scale: 1 }}
-        exit={{ ...small, transition: { duration: reduced ? 0.1 : 0.18 } }}
-        transition={{ duration: reduced ? 0.1 : 0.22, ease: [0.23, 1, 0.32, 1] }}
+        exit={{ ...small, transition: transition(reduced) }}
+        transition={transition(reduced)}
         drag={reduced ? false : 'y'}
         dragConstraints={{ top: 0, bottom: 0 }}
         dragElastic={{ top: 0, bottom: 1 }}
@@ -206,7 +204,9 @@ export function Preview({
         <Picture photo={photo} />
       </motion.div>
       <header style={{ opacity: +tools }} inert={!tools}>
-        <button onClick={close}>关闭</button>
+        <button autoFocus onClick={close}>
+          关闭
+        </button>
         {sort && <button onClick={() => sort({ ...source, start: center(node), id: -1 })}>分拣</button>}
       </header>
     </motion.div>

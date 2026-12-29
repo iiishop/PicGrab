@@ -1,3 +1,4 @@
+import { transition } from './transition'
 import { motion, useReducedMotion } from 'motion/react'
 import { useEffect, useState } from 'react'
 import { root, stamp, type Creation, type Library } from './Forms'
@@ -58,15 +59,15 @@ export function Folders({
       <header>
         {path && (
           <button aria-label="返回" onClick={() => go(folder ? { theme: path.theme } : undefined)}>
-            ‹
+            返回
           </button>
         )}
         {theme && !folder ? (
-          <motion.h1 layoutId={shared(theme)} transition={{ duration: 0.2 }}>
+          <motion.h1 layoutId={shared(theme)} transition={transition(reduced)}>
             {theme.name}
           </motion.h1>
         ) : (
-          <h1>{folder ? theme!.name + ' / ' + folder.name : root}</h1>
+          <h1>{folder ? theme!.name + ' / ' + folder.name : 'PicGrab'}</h1>
         )}
       </header>
       {error && (
@@ -75,16 +76,19 @@ export function Folders({
         </button>
       )}
       <motion.section layoutScroll className="scroll" hidden={!!theme}>
-        <button className="add" onClick={() => create({ siblings: state.themes })}>
+        <h2>文件夹</h2>
+        <p className="tip">{root}</p>
+        <button className="add primary" onClick={() => create({ siblings: state.themes })}>
           ＋ 新建主题
         </button>
         <div className="folders">
           {state.themes.map((t) => (
             <button className="folder" key={t.id} onClick={() => go({ theme: t })}>
-              <motion.span layoutId={!theme ? shared(t) : undefined} transition={{ duration: 0.2 }}>
+              <FolderIcon />{' '}
+              <motion.span layoutId={!theme ? shared(t) : undefined} transition={transition(reduced)}>
                 {t.name}
               </motion.span>
-              {state.activeThemeId === t.id && ' ✓'}
+              {state.activeThemeId === t.id && <small>✓ 当前主题</small>}
             </button>
           ))}
         </div>
@@ -100,7 +104,7 @@ export function Folders({
           </button>
           {rows?.id === theme.id && (
             <>
-              <button className="add" onClick={() => create({ parent: theme, siblings: rows.items })}>
+              <button className="add primary" onClick={() => create({ parent: theme, siblings: rows.items })}>
                 ＋ 新建文件夹
               </button>
               {rows.items.map((f) => (

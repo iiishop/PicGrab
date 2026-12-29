@@ -1,5 +1,4 @@
 import { useState, useLayoutEffect } from 'react'
-import { Crane } from './Crane'
 import { directory, picGrabStore as store, type Theme } from './native/picgrabPlugin'
 import { reason, type useLibrary } from './useLibrary'
 export type Library = ReturnType<typeof useLibrary>
@@ -50,7 +49,7 @@ export function TimeForm({
           : '保存'
   return (
     <form
-      className={close ? 'settings' : 'card'}
+      className={close ? 'settings' : 'card welcome'}
       onChange={() => {
         fail('')
         report('')
@@ -79,50 +78,55 @@ export function TimeForm({
       }}
     >
       {close ? (
-        <>
-          <header>
-            <button type="button" onClick={close}>
-              返回
-            </button>
-            <h1>设置</h1>
-          </header>
-          <p>已保存的初始时间　{stamp(old!)}</p>
-        </>
+        <header>
+          <button autoFocus type="button" onClick={close}>
+            返回
+          </button>
+          <h1>设置</h1>
+        </header>
       ) : (
         <>
-          <Crane grounded />
+          <strong className="brand">PicGrab</strong>
           <h1>设定初始时间</h1>
           <p>从这一分钟起，查找 Shaft 默认目录里保存的图片。以后打开会自动补扫。</p>
         </>
       )}
-      <div className="fields">
-        <input
-          type="date"
-          value={date}
-          aria-label="日期"
-          disabled={lib.busy}
-          onChange={(e) => setDate(e.target.value)}
-        />
-        <label className="clock">
-          {time || '时分'}
+      <section className="time-entry">
+        {close && (
+          <>
+            <h2>初始时间</h2>
+            <p>已保存　{stamp(old!)}</p>
+          </>
+        )}
+        <div className="fields">
           <input
-            type="time"
-            lang="zh-CN"
-            value={time}
-            aria-label="时间"
+            type="date"
+            value={date}
+            aria-label="日期"
             disabled={lib.busy}
-            onChange={(e) => setTime(e.target.value)}
+            onChange={(e) => setDate(e.target.value)}
           />
-        </label>
-      </div>
-      <p className="hint" key={hint + result + error} role={invalid || error ? 'alert' : 'status'}>
-        {invalid || error || result || hint}
-      </p>
-      <button className="primary" disabled={!!invalid || old === value || lib.busy}>
-        <span key={title}>{title}</span>
-      </button>
+          <label className="clock">
+            <span aria-hidden="true">{time || '时分'}</span>
+            <input
+              type="time"
+              lang="zh-CN"
+              value={time}
+              aria-label="时间"
+              disabled={lib.busy}
+              onChange={(e) => setTime(e.target.value)}
+            />
+          </label>
+        </div>
+        <p className="hint" key={hint + result + error} role={invalid || error ? 'alert' : 'status'}>
+          {invalid || error || result || hint}
+        </p>
+        <button className="primary" disabled={!!invalid || old === value || lib.busy}>
+          <span key={title}>{title}</span>
+        </button>
+      </section>
       {close && (
-        <>
+        <section className="details">
           <p>
             上次启动扫描截至
             <br />
@@ -133,7 +137,7 @@ export function TimeForm({
             <br />
             {root}
           </p>
-        </>
+        </section>
       )}
     </form>
   )
@@ -166,7 +170,7 @@ export function Create({
     return () => viewport?.removeEventListener('resize', fit)
   }, [])
   return (
-    <div className="veil editor">
+    <div className="veil editor" role="dialog" aria-modal="true" aria-labelledby="create-title">
       <form
         className="card"
         onSubmit={(e) => {
@@ -190,7 +194,7 @@ export function Create({
           }, fail)
         }}
       >
-        <h1>{parent ? '在「' + parent.name + '」中新建文件夹' : '新建主题'}</h1>
+        <h1 id="create-title">{parent ? '在「' + parent.name + '」中新建文件夹' : '新建主题'}</h1>
         <p>
           {root}
           {parent && parent.name + '/'}

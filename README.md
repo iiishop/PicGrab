@@ -26,7 +26,7 @@ npm run android
 
 ## 开发
 
-- 运行 `node --test tests/*.mjs` 检查去重和分列。图片入场参考 KitesMotion #42，使用 260/26 弹簧和 40 ms 错峰，系统减少动态效果时直接显示。
+- 运行 `node --test tests/*.mjs` 检查去重和分列。界面采用 [StyleKit Apple 风格](https://www.stylekit.top/api/design/apple-style/design.md?locale=zh)，常规过渡 500 ms。系统减弱动态时保留文字提示与短淡换。
 - 可选的浏览器回归用 `uv run --with playwright playwright install chromium` 准备浏览器，再运行 `uv run tests/browser.py`。脚本启动本地 Vite，使用内存 Mock 验证来图、长按点选、重复提交和失败复位。
 
 - 修改 `src/` 下的 React 页面后，执行 `npm run sync` 再在 Android Studio 中重新运行。该命令会做 TypeScript 类型检查、Vite 构建并将资源和插件同步到 `android/`。
