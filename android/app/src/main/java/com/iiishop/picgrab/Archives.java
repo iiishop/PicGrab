@@ -102,6 +102,13 @@ final class Archives {
         recover();
     }
 
+    private void requireVisible(Uri source) throws IOException {
+        try (Cursor c = query(Media.EXTERNAL_CONTENT_URI, new String[]{Media._ID},
+                Media._ID + "=?", source.getLastPathSegment())) {
+            if (!c.moveToFirst()) throw new IOException("原图暂不可用");
+        }
+    }
+
     void archive(String id, String folder) throws IOException {
         recover();
         JSObject photo = photo(id);
@@ -111,6 +118,7 @@ final class Archives {
         }
         String path = ROOT + store.relativePath(folder) + "/";
         Uri source = Uri.parse(photo.optString("uri"));
+        requireVisible(source);
         ContentValues values = new ContentValues();
         values.put(Media.RELATIVE_PATH, path);
         values.put(Media.DISPLAY_NAME, filename(path, photo.optString("displayName"), id));
@@ -139,6 +147,7 @@ final class Archives {
                 }
                 if (written == 0) throw new IOException("图片为空");
             }
+            requireVisible(source);
             values.clear();
             values.put(Media.IS_PENDING, 0);
             if (resolver.update(target, values, null, null) != 1) throw new IOException("无法发布副本");

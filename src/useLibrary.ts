@@ -29,12 +29,13 @@ export function useLibrary(hold: boolean, reading: boolean) {
     generation = useRef(0)
   const subscribed = useRef(false)
   const active = useRef<number | null>(null)
-  const pending = useRef(new Set<number>())
+  const dirty = useRef<symbol | null>(null)
   const ready = state?.initialTimeMs != null
   // All writes share one synchronous lock. Refresh errors never replay the write.
   async function run(task: () => Promise<void>, onError = report) {
     if (locked.current) return
     locked.current = true
+    generation.current++
     working(true)
     try {
       await task()
@@ -44,12 +45,13 @@ export function useLibrary(hold: boolean, reading: boolean) {
     } finally {
       locked.current = false
       working(false)
+      if (dirty.current) notify((n) => n + 1)
     }
   }
   function fail() {
     failed.current = true
     generation.current++
-    pending.current.clear()
+    dirty.current = null
     announce(0)
     stop(true)
   }
@@ -64,6 +66,7 @@ export function useLibrary(hold: boolean, reading: boolean) {
       ])
       if (token !== generation.current || failed.current) return
       set((old) => old && { ...old, activeThemeId: themeId, themes, photos })
+      announce(0)
       setFolders(subfolders)
       bump((n) => n + 1)
       report('')
@@ -88,11 +91,15 @@ export function useLibrary(hold: boolean, reading: boolean) {
     let live = true
     const handles: { remove: () => Promise<void> }[] = []
     async function start() {
-      const saved = await store.addListener('shaftSaved', (p) => {
+      function changed() {
         if (!live || failed.current) return
-        pending.current.add(p.mediaId)
+        dirty.current = Symbol()
         notify((n) => n + 1)
-      })
+      }
+      const inbox = await store.addListener('inboxChanged', changed)
+      if (!live) return inbox.remove()
+      handles.push(inbox)
+      const saved = await store.addListener('shaftSaved', changed)
       if (!live) return saved.remove()
       handles.push(saved)
       const failure = await store.addListener('watchFailed', () => {
@@ -114,18 +121,30 @@ export function useLibrary(hold: boolean, reading: boolean) {
     }
   }, [attempt])
   useEffect(() => {
-    if (!ready || hold || busy || stopped || !pending.current.size) return
-    if (reading) {
-      announce(pending.current.size)
-      return
-    }
-    announce(0)
-    const ids = pending.current
-    pending.current = new Set()
-    const count = [...ids].filter((id) => !state.photos.some((p) => p.mediaId === id)).length
-    if (!count) return
-    void run(refresh)
-  }, [events, ready, hold, busy, stopped, reading])
+    if (!ready || busy || stopped || locked.current) return
+    const defer = hold || reading
+    if (!dirty.current && (!incoming || defer)) return
+    // Reconcile removals even during a gesture. Only insertions can wait.
+    // A write invalidates this read and replays outstanding events on unlock.
+    const token = generation.current
+    const change = dirty.current
+    let live = true
+    const current = () => live && token === generation.current && change === dirty.current && !failed.current
+    void store.listInboxPhotos({ themeId: active.current }).then(({ photos }) => {
+      if (!current()) return
+      dirty.current = null
+      const shown = new Set(state.photos.map(p => p.mediaId))
+      const visible = defer ? photos.filter(p => shown.has(p.mediaId)) : photos
+      announce(photos.length - visible.length)
+      set(old => old && { ...old, photos: visible })
+    }, (e) => {
+      if (!current()) return
+      dirty.current = null
+      if (e?.code === 'PERMISSION') fail()
+      report(reason(e))
+    })
+    return () => { live = false }
+  }, [events, ready, hold, busy, stopped, reading, incoming])
   async function choose(theme: Theme) {
     selectionFailed('')
     await store.setActiveTheme({ themeId: theme.id })
@@ -150,7 +169,6 @@ export function useLibrary(hold: boolean, reading: boolean) {
     error,
     revision,
     incoming,
-    announce,
     choose,
     remove,
     run,

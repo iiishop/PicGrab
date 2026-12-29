@@ -125,7 +125,10 @@ public class ShaftWatcherPlugin extends Plugin {
                 Scan window = Scan.event(config.optLong("initialTimeMs"), config.optLong("lastScanEndMs"),
                         System.currentTimeMillis());
                 java.util.List<JSObject> events = new java.util.ArrayList<>();
+                java.util.Set<Long> previous = store.unavailableIds();
                 store.apply(window, events);
+                if (!hasAccess()) throw new SecurityException();
+                if (!previous.equals(store.unavailableIds())) notifyListeners("inboxChanged", new JSObject());
                 for (JSObject photo : events) notifyListeners("shaftSaved", photo);
                 return;
             }
@@ -273,7 +276,7 @@ public class ShaftWatcherPlugin extends Plugin {
     }
 
     @PluginMethod public void listInboxPhotos(PluginCall call) {
-        run(call, () -> new JSObject().put("photos", store.list(Ledger.INBOX,
+        run(call, () -> new JSObject().put("photos", store.inbox(
                 call.getData().isNull("themeId") ? "0" : id(call, "themeId"))));
     }
 
@@ -320,6 +323,7 @@ public class ShaftWatcherPlugin extends Plugin {
             String mediaId = id(call, "mediaId");
             transfers.cancelForUndo(Long.parseLong(mediaId));
             archives.undo(mediaId);
+            refresh();
             return null;
         });
     }

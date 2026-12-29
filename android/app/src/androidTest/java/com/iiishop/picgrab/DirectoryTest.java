@@ -132,4 +132,58 @@ public class DirectoryTest {
             dir.delete();
         }
     }
+
+    @Test @SdkSuppress(minSdkVersion = 30)
+    public void reconcileOutsideWindowAndPreserveCopy() throws Exception {
+        File dir = Files.createTempDirectory(app.getCacheDir().toPath(), "inbox-").toFile();
+        Context isolated = new ContextWrapper(app) {
+            @Override public File getNoBackupFilesDir() { return dir; }
+        };
+        try {
+            Uri a = image("Pictures/"), b = image("Pictures/");
+            String id = a.getLastPathSegment();
+            long now = System.currentTimeMillis();
+            Scan event = Scan.event(now, now, now);
+            try (PhotoStore store = new PhotoStore(isolated)) {
+                store.create(null, "A");
+                store.create("1", "B");
+                for (Uri uri : fixtures)
+                    store.db().execSQL(Ledger.DISCOVER, new Object[]{uri.getLastPathSegment(),
+                            uri.toString(), "fixture.png", 8, 8, 1, 1});
+                store.db().execSQL(Ledger.EXCLUDE, new Object[]{id, 1, 1});
+                store.apply(Scan.initialize(now, now), null);
+                assertEquals(2, store.state(true).getJSONArray("photos").length());
+                ContentValues trash = new ContentValues();
+                trash.put(Media.IS_TRASHED, 1);
+                assertEquals(1, resolver.update(a, trash, null, null));
+                store.apply(event, new ArrayList<>());
+                assertEquals(1, store.state(true).getJSONArray("photos").length());
+                assertThrows(java.io.IOException.class, () -> new Archives(isolated, store).archive(id, "1"));
+                assertEquals(0, store.list("SELECT * FROM transfers").length());
+                readable(b);
+                new Archives(isolated, store).archive(b.getLastPathSegment(), "1");
+                Uri copy = Uri.parse(store.one(Ledger.ARCHIVED, "1").getString("storedUri"));
+                fixtures.add(copy);
+                assertEquals(1, resolver.delete(b, null, null));
+                trash.put(Media.IS_TRASHED, 0);
+                assertEquals(1, resolver.update(a, trash, null, null));
+                store.apply(event, new ArrayList<>());
+                store.apply(event, new ArrayList<>());
+                assertEquals(1, store.state(true).getJSONArray("photos").length());
+                store.db().execSQL("UPDATE app_config SET active_theme_id=1");
+                assertEquals(0, store.state(true).getJSONArray("photos").length());
+                store.db().execSQL("UPDATE app_config SET active_theme_id=NULL");
+                assertEquals(1, resolver.delete(a, null, null));
+            }
+            try (PhotoStore store = new PhotoStore(isolated)) {
+                store.apply(Scan.boot(now, now, now), null);
+                assertEquals(0, store.state(true).getJSONArray("photos").length());
+                readable(Uri.parse(store.one(Ledger.ARCHIVED, "1").getString("storedUri")));
+            }
+        } finally {
+            for (Uri uri : fixtures) if (exists(uri)) resolver.delete(uri, null, null);
+            SQLiteDatabase.deleteDatabase(new File(dir, "picgrab.db"));
+            dir.delete();
+        }
+    }
 }

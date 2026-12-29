@@ -208,7 +208,7 @@ final class TransferEngine {
                 } catch (IOException error) {
                     failed++;
                     synchronized (this) {
-                        store.markFailed(job.jobId, "本地图片不可读，请确认原图未被删除",
+                        store.markFailed(job.jobId, "本地图片不可读，请检查照片权限和文件",
                                 TransferTarget.FailureKind.SOURCE_MISSING.name(), nowMs);
                     }
                     notifyListener(listener);
@@ -221,11 +221,7 @@ final class TransferEngine {
             }
             notifyListener(listener);
 
-            try (InputStream content = opener.open(job.storedUri, job.sourceUri)) {
-                if (content == null) {
-                    throw new TransferTarget.TransferException(
-                            TransferTarget.FailureKind.SOURCE_MISSING, "本地图片不可读，请确认原图未被删除");
-                }
+            try (InputStream content = openLocal(opener, job.storedUri, job.sourceUri)) {
                 TransferTarget.WriteReceipt receipt = target.writeVerified(
                         job.jobId, job.relativeDir, job.fileName, sha256, sizeBytes, content);
                 if (receipt == null || !receipt.verified || receipt.remotePath == null
@@ -288,6 +284,19 @@ final class TransferEngine {
         }
     }
 
+    private static InputStream openLocal(TransferTarget.ContentOpener opener,
+            String storedUri, String sourceUri) throws IOException {
+        try {
+            InputStream in = opener.open(storedUri, sourceUri);
+            if (in != null) return in;
+        } catch (IOException | SecurityException error) {
+            throw new TransferTarget.TransferException(TransferTarget.FailureKind.SOURCE_MISSING,
+                    "本地图片不可读，请检查照片权限和文件", error);
+        }
+        throw new TransferTarget.TransferException(TransferTarget.FailureKind.SOURCE_MISSING,
+                "本地图片不可读，请检查照片权限和文件");
+    }
+
     private static DigestInfo computeDigest(TransferTarget.ContentOpener opener,
             String storedUri, String sourceUri) throws IOException {
         MessageDigest md;
@@ -298,8 +307,7 @@ final class TransferEngine {
         }
         long total = 0L;
         byte[] buffer = new byte[65536];
-        try (InputStream in = opener.open(storedUri, sourceUri)) {
-            if (in == null) throw new IOException("无法打开本地图片");
+        try (InputStream in = openLocal(opener, storedUri, sourceUri)) {
             for (int n; (n = in.read(buffer)) != -1;) {
                 md.update(buffer, 0, n);
                 total += n;
