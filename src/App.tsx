@@ -52,7 +52,20 @@ export default function App() {
   const [savingComputer, setSavingComputer] = useState(false)
   const [source, preview] = useState<Source>()
   const [selected, select] = useState<Map<number, PicGrabPhoto>>()
+  const selectedRef = useRef<Map<number, PicGrabPhoto> | undefined>(selected)
+  selectedRef.current = selected
   const selectionVersion = useRef(0)
+
+  function clearSelection() {
+    selectionVersion.current++
+    selectedRef.current = undefined
+    select(undefined)
+  }
+
+  function openPreview(next: Source) {
+    selectionVersion.current++
+    preview(next)
+  }
   const [press, sort] = useState<Press>()
   const [creation, create] = useState<Creation>()
   const [settings, configure] = useState(false)
@@ -154,8 +167,7 @@ export default function App() {
   }, [tab])
 
   useLayoutEffect(() => {
-    selectionVersion.current++
-    select(undefined)
+    clearSelection()
     setGuardedTaskId(null)
   }, [directoryId, deferred, visit, tab, stopped])
 
@@ -164,7 +176,9 @@ export default function App() {
     const ids = new Set(state.photos.map((p) => p.entryId))
     const valid = new Map([...selected].filter(([id]) => ids.has(id)))
     if (valid.size !== selected.size) {
-      select(valid.size ? valid : undefined)
+      const next = valid.size ? valid : undefined
+      selectedRef.current = next
+      select(next)
       tell(`${selected.size - valid.size} 张已不可用`)
     }
   }, [state, selected, press, busy])
@@ -237,7 +251,7 @@ export default function App() {
       else if (settings) configure(false)
       else if (all) expand(false)
       else if (tab === 'transfer' && computerDraft !== undefined) setComputerDraft(undefined)
-      else if (selected) select(undefined)
+      else if (selected) clearSelection()
       else if (visit && directoryId === visit.target) navigate('folders')
       else if (tab === 'folders' && !visit) {
         if (!browser.current?.back()) switchTab('inbox')
@@ -292,6 +306,7 @@ export default function App() {
     outcome: import('./taskCoordinator').CommitTaskOutcome,
     version: number,
     done?: (ok: boolean) => void,
+    allowAutoSelect = false,
   ) {
     const stillHere =
       sameScope(lib.scopeRef.current, outcome.sourceScope) &&
@@ -300,8 +315,16 @@ export default function App() {
       done?.(true)
     }
     if (outcome.failed.length > 0) {
-      if (outcome.batch && version === selectionVersion.current && stillHere) {
-        select(new Map(outcome.failed.map(({ photo }) => [photo.entryId, photo])))
+      if (
+        allowAutoSelect &&
+        outcome.batch &&
+        version === selectionVersion.current &&
+        stillHere &&
+        !selectedRef.current
+      ) {
+        const next = new Map(outcome.failed.map(({ photo }) => [photo.entryId, photo]))
+        selectedRef.current = next
+        select(next)
       }
       // When outcome.failedTask exists, latestFailed in tasks.failedTasks drives problemText live
       // so superseding those entries via a newer operation clears the error bar automatically.
@@ -330,7 +353,7 @@ export default function App() {
       directories: state?.directories ?? [],
       batch: !!batch,
       scrollBefore: before,
-      onSettled: (outcome) => handleCommitSettled(outcome, version, done),
+      onSettled: (outcome) => handleCommitSettled(outcome, version, done, true),
     })
     if (!result.accepted) {
       warn(result.blockedReason)
@@ -339,6 +362,7 @@ export default function App() {
     if (result.lockedWarning) tell(result.lockedWarning)
     warn('')
     sort(undefined)
+    selectedRef.current = undefined
     select(undefined)
   }
 
@@ -348,7 +372,7 @@ export default function App() {
     const result = coordinator.retryFailedTask(
       failedTaskId,
       state?.directories ?? [],
-      (outcome) => handleCommitSettled(outcome, version),
+      (outcome) => handleCommitSettled(outcome, version, undefined, false),
     )
     if (!result.accepted) {
       if (result.lockedCount > 0) tell(result.blockedReason)
@@ -368,7 +392,9 @@ export default function App() {
           else next.set(id, photo)
         }
         if (!removed) return previous
-        return next.size ? next : undefined
+        const updated = next.size ? next : undefined
+        selectedRef.current = updated
+        return updated
       })
     }
     tell(result.lockedWarning ?? `已重新提交失败条目（批次 #${result.batchNo}）`)
@@ -406,6 +432,7 @@ export default function App() {
       tell(result.blockedReason)
       return
     }
+    selectionVersion.current++
     const undoneIds = new Set(
       item.entries.map((e) => (e.kind === 'copy' ? e.createdEntryId : e.photo.entryId)),
     )
@@ -418,7 +445,9 @@ export default function App() {
         else next.set(id, photo)
       }
       if (!removed) return previous
-      return next.size ? next : undefined
+      const updated = next.size ? next : undefined
+      selectedRef.current = updated
+      return updated
     })
   }
 
@@ -480,7 +509,7 @@ export default function App() {
               <DirectoryLabel path={path} />
             </h1>
             {selected ? (
-              <button className="select-mode" disabled={blocked} onClick={() => select(undefined)}>
+              <button className="select-mode" disabled={blocked} onClick={clearSelection}>
                 取消 · {selected.size} 张
               </button>
             ) : !!state.photos.length && (
@@ -489,7 +518,9 @@ export default function App() {
                 disabled={blocked}
                 onClick={() => {
                   selectionVersion.current++
-                  select(new Map())
+                  const empty = new Map<number, PicGrabPhoto>()
+                  selectedRef.current = empty
+                  select(empty)
                 }}
               >
                 多选
@@ -585,10 +616,11 @@ export default function App() {
                           if (!previous) return previous
                           const next = new Map(previous)
                           if (!next.delete(photo.entryId)) next.set(photo.entryId, photo)
+                          selectedRef.current = next
                           return next
                         })
                       }
-                    : preview
+                    : openPreview
                 }
                 hiddenId={press?.photo.entryId}
                 press={!blocked ? startSort : undefined}

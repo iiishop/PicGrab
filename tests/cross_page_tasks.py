@@ -1268,6 +1268,85 @@ def exercise_locked_failed_retry_recovery(page, port: int):
         assert res_c == {"jiaIds": [1, 3], "waiting": expected_waiting}, (dismiss_third, res_c)
 
 
+def exercise_retry_selection_isolation(page, port: int):
+    """Browser E2E regression for Sentinel round-6:
+    Late retry partial-failure callbacks MUST NEVER replace user's current selection ([2] or [2, 4])
+    or re-open cancelled multi-select (cancel button / Escape), while still keeping the failed item retryable.
+    """
+    session = page.context.new_cdp_session(page)
+    for mode in ("partial", "cancel", "back", "change", "success"):
+        seed_page(page, port, show_dot=False)
+        limit = 2 if mode == "success" else 3
+        page.evaluate("""(limit) => {
+            let n = 0
+            const origSort = __store.sortPhoto.bind(__store)
+            __store.sortPhoto = async o => {
+                if (++n <= limit) throw new Error('写入暂缓')
+                return origSort(o)
+            }
+            __store.sortPhotos = async ({ entryIds, targetDirectoryId, viaDirectoryId }) => {
+                window.__retryCalls = (window.__retryCalls || 0) + 1
+                if (window.__retryCalls === 2) {
+                    await new Promise(resolve => { window.__finishRetry = resolve })
+                }
+                const results = []
+                for (const entryId of entryIds) {
+                    try {
+                        results.push({ entryId, move: await __store.sortPhoto({ entryId, targetDirectoryId, viaDirectoryId }) })
+                    } catch {
+                        results.push({ entryId, error: { code: 'STORAGE', message: '写入暂缓' } })
+                    }
+                }
+                return { results }
+            }
+        }""", limit)
+        page.get_by_text("多选", exact=True).tap()
+        for eid in (1, 3):
+            page.locator(f'.photo[data-entry="{eid}"]').tap()
+        drag_selected_to_folder(page, session, "甲")
+        expect(page.locator(".retry-failed")).to_have_text("重试失败 (2)")
+        expect(page.locator(".photo[aria-pressed=true]")).to_have_count(2)
+
+        # Exit multi-select, re-enter and select ONLY photo 2, then retry failed batch [1, 3].
+        page.locator(".select-mode").tap()
+        page.get_by_text("多选", exact=True).tap()
+        page.locator('.photo[data-entry="2"]').tap()
+        selected_ids = lambda: page.locator(".photo[aria-pressed=true]").evaluate_all("els => els.map(e => +e.dataset.entry)")
+        assert selected_ids() == [2]
+
+        page.locator(".retry-failed").tap()
+        page.wait_for_function("!!window.__finishRetry")
+        assert selected_ids() == [2]
+
+        if mode in ("cancel", "back"):
+            if mode == "back":
+                page.keyboard.press("Escape")
+            else:
+                page.locator(".select-mode").tap()
+            expect(page.locator(".select-mode")).to_have_text("多选")
+        elif mode == "change":
+            page.locator('.photo[data-entry="4"]').tap()
+
+        page.evaluate("window.__finishRetry()")
+        expect(page.locator(".task-activity")).to_have_count(0)
+        page.wait_for_timeout(300)
+
+        counts = page.evaluate("""async () => [
+            (await __store.listDirectoryPhotos({ directoryId: __dirs.jiaId })).photos.map(x => x.entryId).sort((a, b) => a - b),
+            (await __computer.transferStatus()).waiting,
+        ]""")
+        assert counts == ([[1, 3], 2] if mode == "success" else [[3], 1]), (mode, counts)
+        if mode in ("cancel", "back"):
+            assert selected_ids() == [], (mode, selected_ids())
+            expect(page.locator(".select-mode")).to_have_text("多选")
+        elif mode == "change":
+            assert sorted(selected_ids()) == [2, 4], (mode, selected_ids())
+        else:
+            assert selected_ids() == [2], (mode, selected_ids())
+        if mode != "success":
+            expect(page.locator(".retry-failed")).to_have_text("重试失败 (1)")
+
+
 if __name__ == "__main__":
     port = 5235
     server = subprocess.Popen(
@@ -1322,6 +1401,7 @@ if __name__ == "__main__":
                     exercise_same_photo_superseded_and_returned,
                     exercise_superseded_retry_and_selection_stability,
                     exercise_locked_failed_retry_recovery,
+                    exercise_retry_selection_isolation,
                     exercise_conflict_and_recovery,
                     exercise_partial_failure_and_retry,
                     exercise_background_and_restart,
