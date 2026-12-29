@@ -158,7 +158,10 @@ export function dock(
       const inTrigger = distance(p, hub) <= 38
       // A left-hand trigger can sit against the edge. A vertical retreat
       // also collapses it without crossing the diagonal corridor to the list.
-      const retreat = hub.folder && !inTrigger && p.x <= pivot + 36 && Math.abs(p.y - hub.y) > 54
+      const across = clamp((p.x - pivot) / (g.left - pivot))
+      const edge = p.y < hub.y ? g.top : g.bottom
+      const retreat = hub.folder && p.x < g.left &&
+        Math.abs(p.y - hub.y) > 54 + across * Math.abs(edge - hub.y)
       if (open && (p.x < pivot - 36 || retreat)) open = false
       else if (!open && ((selected === hub && distance(p, hub) <= 36) || (progress > 0.2 && nearPivot))) {
         open = true
