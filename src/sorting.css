@@ -356,6 +356,12 @@
     inset 0 0 9px #49dbff;
 }
 
+/* Only mounted for the gesture. Keep moving cards and shadows rasterized. */
+.safe > .mini,
+.safe > .spoke,
+.safe > .dock-item {
+  will-change: transform;
+}
 .dock-shade,
 .dock-lines {
   position: absolute;

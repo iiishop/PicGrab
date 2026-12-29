@@ -1,11 +1,12 @@
 import { easing as ease } from './transition'
-import { useLayoutEffect, useRef, useState } from 'react'
+import { memo, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal, flushSync } from 'react-dom'
 import { useReducedMotion } from 'motion/react'
 import { center, src, type Press } from './Gallery'
 import { PhotoStack, animateCards } from './PhotoStack'
 import { dock } from './dock'
 import {
+  dockGeometry,
   dockWidth,
   arc,
   distance,
@@ -54,6 +55,24 @@ export function FolderIcon() {
     </svg>
   )
 }
+// The spring owns these reusable slots, including their labels and highlight.
+const DockSlots = memo(function DockSlots({ slots }: { slots: Target[] }) {
+  return (
+    <>
+      <div className="dock-shade" />
+      <svg className="dock-lines">
+        {slots.map(t => <path key={t.folder!.id} />)}
+      </svg>
+      {slots.map(t => (
+        <div key={t.folder!.id} style={{ width: dockWidth }} className="dock-item">
+          <FolderIcon />
+          <span />
+        </div>
+      ))}
+    </>
+  )
+})
+
 function CopyIcon() {
   return (
     <svg
@@ -239,9 +258,10 @@ export function Sorter({ press, path, bottom, folders, directories, close, creat
   const reduced = !!useReducedMotion()
   const { photo, node, start, id, stack, batch } = press
   const removal = batch ? `仅从应用移除 ${batch.length} 张，保留相册原图` : '只移除这一份，保留相册原图'
+  const lift = useRef<Animation | null>(null)
   const pile = useRef<HTMLDivElement>(null)
   const fromLongPress = id >= 0
-  const [layout, setLayout] = useState<ReturnType<typeof ring>>()
+  const [layout, setLayout] = useState<ReturnType<typeof ring> & { origin: Point }>()
   const [zones, setZones] = useState<TopZone[]>([])
   const [dockEngaged, setDockEngaged] = useState(false)
   const [mode, show] = useState<'drag' | 'tap' | 'list' | 'more'>(id < 0 ? 'list' : 'drag')
@@ -261,7 +281,8 @@ export function Sorter({ press, path, bottom, folders, directories, close, creat
   useLayoutEffect(() => {
     const bounds = root.current!.getBoundingClientRect()
     const box = { left: 0, top: 0, right: bounds.width, bottom: bounds.height }
-    setLayout(ring({ x: start.x - bounds.left, y: start.y - bounds.top }, box, snapshot))
+    const origin = { x: start.x - bounds.left, y: start.y - bounds.top }
+    setLayout({ ...ring(origin, box, snapshot), origin })
     setZones(topZones(box))
   }, [snapshot])
   function cancel(immediate = false) {
@@ -354,7 +375,7 @@ export function Sorter({ press, path, bottom, folders, directories, close, creat
     }
     const from = shift(layout, visible)
     const size = Math.min(Math.max(rect.width, rect.height), innerHeight - 120) / 56
-    pic.current.animate(
+    lift.current = pic.current.animate(
       [
         { transform: from + ' scale(' + size + ')' },
         { transform: from + ' translateY(-4px) scale(' + size * 1.03 + ')', offset: 0.2 },
@@ -372,7 +393,7 @@ export function Sorter({ press, path, bottom, folders, directories, close, creat
       interrupt()
     }
     const bounds = root.current!.getBoundingClientRect()
-    const origin = { x: start.x - bounds.left, y: start.y - bounds.top }
+    const { origin } = layout
     const track = tracker(origin, layout.targets)
     const trackTop = fromLongPress && zones.length ? topTracker(origin, zones) : undefined
     // Freeze the tree with the gesture. Mount only the active list, before its first frame.
@@ -388,9 +409,11 @@ export function Sorter({ press, path, bottom, folders, directories, close, creat
       const children = t.more ? snapshot : childrenByParent.get(t.folder!.id)
       if (!children) return
       menu?.stop()
-      const items = rank(children).map(asRow)
-      flushSync(() => setDockRows(items))
-      menu = dock(root.current!, origin, layout!.targets, t, items, reduced, highlight, setDockEngaged)
+      const items = rank(children).map(folder => ({ folder, x: bounds.width - dockWidth / 2, y: 0, angle: 0 }))
+      const geometry = dockGeometry(t, bounds.width, bounds.height, items.length)
+      // One partial row plus an overscan row at each end of the moving window.
+      flushSync(() => setDockRows(items.slice(0, geometry.slots + 3)))
+      menu = dock(root.current!, origin, layout!, t, items, geometry, reduced, highlight, setDockEngaged)
     }
     const spokes = root.current!.querySelectorAll<HTMLElement>('.spoke')
     function move(e: PointerEvent) {
@@ -416,7 +439,8 @@ export function Sorter({ press, path, bottom, folders, directories, close, creat
           spokes.forEach((spoke, i) => {
             spoke.style.transform = dropTransform(origin, p, layout!.targets[i])
           })
-        pic.current.getAnimations().forEach((a) => a.cancel())
+        lift.current?.cancel()
+        lift.current = null
         const k = Math.min(1, 28 / (distance(p, layout!) || 1))
         pic.current.style.transform = `translate(${(p.x - layout!.x) * k}px,${(p.y - layout!.y) * k}px)`
       }
@@ -585,36 +609,14 @@ export function Sorter({ press, path, bottom, folders, directories, close, creat
                 ))}
               </div>
             )}
-            {dockRows.length > 0 && mode === 'drag' && (
-              <>
-                <div className="dock-shade" />
-                <svg className="dock-lines">
-                  {rows.map((t) => (
-                    <path key={t.folder!.id} />
-                  ))}
-                </svg>
-                {rows.map((t) => (
-                  <div
-                    key={t.folder!.id}
-                    style={{ width: dockWidth }}
-                    className={'dock-item' + (hover?.angle === 0 && hover.folder === t.folder ? ' hit' : '')}
-                  >
-                    <FolderIcon />
-                    <span>{t.folder!.name}</span>
-                  </div>
-                ))}
-              </>
-            )}
+            {dockRows.length > 0 && mode === 'drag' && <DockSlots slots={dockRows} />}
             {stack && batch ? (
               <PhotoStack
                 ref={pile}
                 stack={stack}
                 count={batch.length}
                 reduced={reduced}
-                position={{
-                  x: start.x - (root.current?.offsetLeft ?? 0),
-                  y: start.y - (root.current?.offsetTop ?? 0),
-                }}
+                position={layout.origin}
               />
             ) : (
               <img ref={pic} className="mini" style={pos(layout)} src={src(photo)} alt="" />
