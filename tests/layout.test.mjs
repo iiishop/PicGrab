@@ -58,11 +58,21 @@ test('scan diagnostic summary pinpoints privacy isolation and filter drop-offs',
     anyOwnerNullCount: 2,
     samples: [
       {
+        mediaId: 99,
+        uri: 'content://media/external/images/media/99',
         path: 'Pictures/ShaftImages/',
+        bucket: 'ShaftImages',
+        volume: 'external_primary',
+        dataPath: '/storage/emulated/0/Pictures/ShaftImages/<9位>_p<1位>.png',
         owner: '(null)',
-        nameShape: '<数字>_p<数字>.png',
+        nameShape: '<9位>_p<1位>.png',
+        mimeType: 'image/png',
+        width: 1200,
+        height: 1800,
         addedAtMs: Date.UTC(2026, 11, 29, 5, 18),
         dateAddedSec: 1798521480,
+        dateModifiedSec: 1798521480,
+        dateTakenMs: 0,
         inWindow: true,
         pathMatched: true,
         ownerMatched: false,
@@ -70,6 +80,18 @@ test('scan diagnostic summary pinpoints privacy isolation and filter drop-offs',
         ready: true,
         pending: false,
         sizeBytes: 2048,
+        extraColumns: { generation_added: 42 },
+        exif: { Software: 'TestApp' },
+      },
+    ],
+    volumes: [{ name: 'external_primary', imageCount: 5 }],
+    shaftPathGroups: [
+      {
+        path: 'Pictures/ShaftImages-R18/',
+        owner: '(null)',
+        count: 3,
+        latestAddedAtMs: Date.UTC(2026, 11, 29, 5, 18),
+        sampleShape: '<文本>_<9位>_p<1位>.jpg',
       },
     ],
   }
@@ -77,5 +99,9 @@ test('scan diagnostic summary pinpoints privacy isolation and filter drop-offs',
   const text = formatScanDiagnostic(ownerBlocked)
   assert.match(text, /MediaStore 可见：5 张（近10分钟 2 张）/)
   assert.match(text, /窗口漏斗：窗口内 2 → 目录命中 2 → 来源命中 0 → 命名命中 0 → 可入库 0/)
-  assert.match(text, /目录=Pictures\/ShaftImages\/｜来源=\(null\)｜形态=<数字>_p<数字>\.png/)
+  assert.match(text, /存储卷：external_primary\(5张\)/)
+  assert.match(text, /目录=Pictures\/ShaftImages-R18\/｜来源=\(null\)｜数量=3/)
+  assert.match(text, /底层路径=\/storage\/emulated\/0\/Pictures\/ShaftImages\/<9位>_p<1位>\.png/)
+  assert.match(text, /EXIF：Software=TestApp/)
+  assert.match(text, /扩展列：generation_added=42/)
 })

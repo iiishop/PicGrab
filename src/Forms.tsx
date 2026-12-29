@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core'
 import { useState, useLayoutEffect } from 'react'
 import { formatScanDiagnostic, summarizeScanDiagnostic, type ScanDiagnostic } from './diagnostic'
 import { directory, picGrabStore as store, type Theme } from './native/picgrabPlugin'
@@ -206,6 +207,19 @@ export function TimeForm({
             {diag && (
               <div className="diag-body">
                 <p className="diag-verdict">{summarizeScanDiagnostic(diag)}</p>
+                {diag.samples.length > 0 && (
+                  <div className="diag-thumbs">
+                    <small>最近 {diag.samples.length} 条本机缩略图（仅用于你自己核对编号，复制报告不含图片）：</small>
+                    <div>
+                      {diag.samples.map((s, i) => (
+                        <figure key={s.mediaId}>
+                          <img src={Capacitor.convertFileSrc(s.uri)} alt="" loading="lazy" />
+                          <figcaption>#{i + 1}</figcaption>
+                        </figure>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 <pre className="diag-report">{formatScanDiagnostic(diag)}</pre>
               </div>
             )}

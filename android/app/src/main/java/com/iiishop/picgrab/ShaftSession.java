@@ -39,28 +39,54 @@ final class ShaftSession {
         return lower.contains("shaft") || lower.contains("pixiv");
     }
 
+    static String sanitizeText(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        StringBuilder out = new StringBuilder();
+        int i = 0;
+        while (i < raw.length()) {
+            char ch = raw.charAt(i);
+            if (ch < 128 && !Character.isISOControl(ch)) {
+                out.append(ch);
+                i++;
+            } else {
+                while (i < raw.length() && (raw.charAt(i) >= 128 || Character.isISOControl(raw.charAt(i)))) i++;
+                out.append("<文本>");
+            }
+        }
+        return out.toString();
+    }
+
     static String sanitizePath(String path) {
         if (path == null || path.isEmpty()) return "(空)";
         String normalized = path.replace('\\', '/');
         String[] raw = normalized.split("/");
         StringBuilder out = new StringBuilder();
         int kept = 0;
-        boolean masked = false;
         for (String part : raw) {
             if (part.isEmpty()) continue;
+            if (out.length() > 0) out.append('/');
             if (kept < 2) {
-                if (out.length() > 0) out.append('/');
                 out.append(part);
-                kept++;
             } else {
-                masked = true;
-                break;
+                boolean ascii = part.chars().allMatch(c -> c < 128 && !Character.isISOControl(c));
+                out.append(ascii ? part : "<子目录>");
             }
+            kept++;
         }
         if (out.length() == 0) return "(空)";
-        if (masked) out.append("/<子目录>");
+        if (normalized.startsWith("/")) out.insert(0, '/');
         if (normalized.endsWith("/")) out.append('/');
         return out.toString();
+    }
+
+    static String sanitizeDataPath(String dataPath) {
+        if (dataPath == null || dataPath.isEmpty()) return "(空)";
+        String normalized = dataPath.replace('\\', '/');
+        int slash = normalized.lastIndexOf('/');
+        if (slash < 0) return nameShape(normalized);
+        String dir = sanitizePath(normalized.substring(0, slash + 1));
+        String file = nameShape(normalized.substring(slash + 1));
+        return dir + file;
     }
 
     static String nameShape(String name) {
@@ -84,15 +110,28 @@ final class ShaftSession {
                     && i + 1 < base.length() && Character.isDigit(base.charAt(i + 1))) {
                 out.append(Character.toLowerCase(ch));
                 i++;
+                int start = i;
                 while (i < base.length() && Character.isDigit(base.charAt(i))) i++;
-                out.append("<数字>");
+                out.append('<').append(i - start).append("位>");
             } else if (Character.isDigit(ch)) {
+                int start = i;
                 while (i < base.length() && Character.isDigit(base.charAt(i))) i++;
-                out.append("<数字>");
+                out.append('<').append(i - start).append("位>");
+            } else if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) {
+                int start = i;
+                while (i < base.length()) {
+                    char next = base.charAt(i);
+                    if (!((next >= 'A' && next <= 'Z') || (next >= 'a' && next <= 'z'))) break;
+                    i++;
+                }
+                String word = base.substring(start, i);
+                out.append(word.length() <= 12 ? word : "<英文" + word.length() + ">");
             } else {
                 while (i < base.length()) {
                     char next = base.charAt(i);
-                    if (next == '_' || next == '-' || next == '.' || next == ' ' || Character.isDigit(next)) break;
+                    if (next == '_' || next == '-' || next == '.' || next == ' '
+                            || Character.isDigit(next)
+                            || (next >= 'A' && next <= 'Z') || (next >= 'a' && next <= 'z')) break;
                     i++;
                 }
                 out.append("<文本>");

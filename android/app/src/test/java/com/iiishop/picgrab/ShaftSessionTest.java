@@ -33,16 +33,19 @@ public class ShaftSessionTest {
         assertEquals("(空)", ShaftSession.sanitizePath(null));
         assertEquals("Pictures/ShaftImages/", ShaftSession.sanitizePath("Pictures/ShaftImages/"));
         assertEquals("Pictures/ShaftImages-R18/", ShaftSession.sanitizePath("Pictures/ShaftImages-R18/"));
-        assertEquals("Pictures/ShaftImages/<子目录>/", ShaftSession.sanitizePath("Pictures/ShaftImages/私密画师/合集/"));
+        assertEquals("Pictures/ShaftImages/<子目录>/<子目录>/", ShaftSession.sanitizePath("Pictures/ShaftImages/私密画师/合集/"));
+        assertEquals("/storage/emulated/0/Pictures/QQ/IMG_<8位>_<6位>.jpg",
+                ShaftSession.sanitizeDataPath("/storage/emulated/0/Pictures/QQ/IMG_20261229_132011.jpg"));
         assertTrue(ShaftSession.looksLikeShaftPath("Pictures/ShaftImages-R18/"));
         assertTrue(ShaftSession.looksLikeShaftPath("Pictures/Pixiv/"));
         assertFalse(ShaftSession.looksLikeShaftPath("DCIM/Camera/"));
 
         assertEquals("(空)", ShaftSession.nameShape(null));
-        assertEquals("<文本>_<数字>_p<数字>.jpg", ShaftSession.nameShape("秘密标题_123456789_p0.JPG"));
-        assertEquals("<数字>_p<数字>.png", ShaftSession.nameShape("123456789_p0.png"));
-        assertEquals("<数字>.png", ShaftSession.nameShape("123456789.png"));
-        assertEquals("<文本>_<数字>_p<数字>_<文本><数字>.jpg", ShaftSession.nameShape("作品_123_p0_master1200.jpg"));
+        assertEquals("<文本>_<9位>_p<1位>.jpg", ShaftSession.nameShape("秘密标题_123456789_p0.JPG"));
+        assertEquals("IMG_<8位>_<6位>.jpg", ShaftSession.nameShape("IMG_20261229_132011.jpg"));
+        assertEquals("<9位>_p<1位>.png", ShaftSession.nameShape("123456789_p0.png"));
+        assertEquals("<9位>.png", ShaftSession.nameShape("123456789.png"));
+        assertEquals("<文本>_<3位>_p<1位>_master<4位>.jpg", ShaftSession.nameShape("作品_123_p0_master1200.jpg"));
         assertFalse(ShaftSession.matchesName("123456789_p0.png"));
         assertTrue(ShaftSession.matchesName("秘密标题_123456789_p0.jpg"));
     }

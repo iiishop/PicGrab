@@ -8,18 +8,37 @@ import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 import android.database.sqlite.SQLiteStatement;
+import android.media.ExifInterface;
+import android.net.Uri;
+import android.os.Build;
+import android.provider.MediaStore;
 import android.provider.MediaStore.Images.Media;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import org.json.JSONObject;
 
 final class PhotoStore extends SQLiteOpenHelper {
+    private static final Set<String> CORE_COLUMNS = new HashSet<>(Arrays.asList(
+            Media._ID, Media.OWNER_PACKAGE_NAME, Media.RELATIVE_PATH, Media.DISPLAY_NAME,
+            Media.IS_PENDING, Media.SIZE, Media.DATE_ADDED, Media.DATE_MODIFIED,
+            Media.DATE_TAKEN, Media.BUCKET_DISPLAY_NAME, Media.MIME_TYPE,
+            Media.WIDTH, Media.HEIGHT, Media.ORIENTATION, Media.DATA, "volume_name", "title"));
+    private final Context appContext;
     private final ContentResolver resolver;
 
     PhotoStore(Context context) {
         super(context, new java.io.File(context.getNoBackupFilesDir(), "picgrab.db").getPath(), null, 1);
+        appContext = context.getApplicationContext();
         resolver = context.getContentResolver();
     }
 
@@ -174,16 +193,20 @@ final class PhotoStore extends SQLiteOpenHelper {
         int anyOwnerNullCount = 0;
         int anyNameMatchedCount = 0;
         JSArray samples = new JSArray();
+        List<Long> sampleIds = new ArrayList<>();
+        Map<String, GroupAcc> shaftGroups = new HashMap<>();
         String queryError = null;
 
         String[] columns = { Media._ID, Media.OWNER_PACKAGE_NAME, Media.RELATIVE_PATH, Media.DISPLAY_NAME,
-                Media.IS_PENDING, Media.SIZE, Media.DATE_ADDED, Media.DATE_MODIFIED };
+                Media.IS_PENDING, Media.SIZE, Media.DATE_ADDED, Media.DATE_MODIFIED,
+                Media.BUCKET_DISPLAY_NAME, Media.MIME_TYPE, Media.WIDTH, Media.HEIGHT, Media.DATE_TAKEN };
         try (Cursor c = resolver.query(Media.EXTERNAL_CONTENT_URI, columns, null, null, Media._ID + " DESC")) {
             if (c == null) {
                 queryError = "图库查询返回空游标";
             } else {
                 while (c.moveToNext()) {
                     totalVisible++;
+                    long mediaId = c.getLong(0);
                     String owner = c.getString(1);
                     String path = c.getString(2);
                     String name = c.getString(3);
@@ -191,6 +214,11 @@ final class PhotoStore extends SQLiteOpenHelper {
                     long size = c.getLong(5);
                     long dateAddedSec = c.getLong(6);
                     long dateModifiedSec = c.getLong(7);
+                    String bucket = c.getString(8);
+                    String mimeType = c.getString(9);
+                    int width = c.getInt(10);
+                    int height = c.getInt(11);
+                    long dateTakenMs = c.getLong(12);
                     long addedMs = Scan.added(dateAddedSec, dateModifiedSec);
 
                     boolean inWindow = hasInitial && addedMs >= initialTimeMs && addedMs <= now;
@@ -201,7 +229,22 @@ final class PhotoStore extends SQLiteOpenHelper {
 
                     if (addedMs >= recentCutoff && addedMs <= now) recent10mCount++;
                     if (pathMatched) anyPathExactCount++;
-                    if (ShaftSession.looksLikeShaftPath(path)) anyPathShaftLikeCount++;
+                    if (ShaftSession.looksLikeShaftPath(path)) {
+                        anyPathShaftLikeCount++;
+                        String safePath = ShaftSession.sanitizePath(path);
+                        String safeOwner = owner == null || owner.isEmpty() ? "(null)" : owner;
+                        String key = safePath + "|" + safeOwner;
+                        GroupAcc acc = shaftGroups.get(key);
+                        if (acc == null) {
+                            acc = new GroupAcc(safePath, safeOwner, addedMs, ShaftSession.nameShape(name));
+                            shaftGroups.put(key, acc);
+                        }
+                        acc.count++;
+                        if (addedMs > acc.latestAddedAtMs) {
+                            acc.latestAddedAtMs = addedMs;
+                            acc.sampleShape = ShaftSession.nameShape(name);
+                        }
+                    }
                     if (ownerMatched) anyOwnerExactCount++;
                     if (owner == null || owner.isEmpty()) anyOwnerNullCount++;
                     if (nameMatched) anyNameMatchedCount++;
@@ -221,12 +264,21 @@ final class PhotoStore extends SQLiteOpenHelper {
                     }
 
                     if (samples.length() < 5) {
+                        Uri uri = ContentUris.withAppendedId(Media.EXTERNAL_CONTENT_URI, mediaId);
                         JSObject sample = new JSObject();
+                        sample.put("mediaId", mediaId);
+                        sample.put("uri", uri.toString());
                         sample.put("path", ShaftSession.sanitizePath(path));
+                        sample.put("bucket", bucket == null || bucket.isEmpty() ? "(空)" : ShaftSession.sanitizeText(bucket));
                         sample.put("owner", owner == null || owner.isEmpty() ? "(null)" : owner);
                         sample.put("nameShape", ShaftSession.nameShape(name));
+                        sample.put("mimeType", mimeType == null ? "(空)" : mimeType);
+                        sample.put("width", width);
+                        sample.put("height", height);
                         sample.put("addedAtMs", addedMs);
                         sample.put("dateAddedSec", dateAddedSec);
+                        sample.put("dateModifiedSec", dateModifiedSec);
+                        sample.put("dateTakenMs", dateTakenMs);
                         sample.put("inWindow", inWindow);
                         sample.put("pathMatched", pathMatched);
                         sample.put("ownerMatched", ownerMatched);
@@ -235,11 +287,49 @@ final class PhotoStore extends SQLiteOpenHelper {
                         sample.put("pending", pending);
                         sample.put("sizeBytes", size);
                         samples.put(sample);
+                        sampleIds.add(mediaId);
                     }
                 }
             }
         } catch (RuntimeException failure) {
             queryError = failure.getClass().getSimpleName() + (failure.getMessage() == null ? "" : ": " + failure.getMessage());
+        }
+
+        // Enrich the top 5 rows with all MediaStore columns (including OEM fields) and EXIF.
+        for (int idx = 0; idx < sampleIds.size(); idx++) {
+            try {
+                JSObject sample = (JSObject) samples.get(idx);
+                enrichSample(sampleIds.get(idx), sample, true);
+            } catch (Exception ignored) {
+            }
+        }
+
+        List<GroupAcc> groups = new ArrayList<>(shaftGroups.values());
+        Collections.sort(groups, (a, b) -> Long.compare(b.latestAddedAtMs, a.latestAddedAtMs));
+        JSArray shaftGroupList = new JSArray();
+        for (int i = 0; i < Math.min(10, groups.size()); i++) {
+            GroupAcc g = groups.get(i);
+            shaftGroupList.put(new JSObject()
+                    .put("path", g.path)
+                    .put("owner", g.owner)
+                    .put("count", g.count)
+                    .put("latestAddedAtMs", g.latestAddedAtMs)
+                    .put("sampleShape", g.sampleShape));
+        }
+
+        JSArray volumes = new JSArray();
+        if (Build.VERSION.SDK_INT >= 29) {
+            try {
+                for (String vol : MediaStore.getExternalVolumeNames(appContext)) {
+                    int volCount = -1;
+                    try (Cursor vc = resolver.query(Media.getContentUri(vol), new String[]{Media._ID}, null, null, null)) {
+                        if (vc != null) volCount = vc.getCount();
+                    } catch (RuntimeException ignored) {
+                    }
+                    volumes.put(new JSObject().put("name", vol).put("imageCount", volCount));
+                }
+            } catch (RuntimeException ignored) {
+            }
         }
 
         report.put("queryError", queryError == null ? JSONObject.NULL : queryError);
@@ -255,7 +345,88 @@ final class PhotoStore extends SQLiteOpenHelper {
         report.put("anyOwnerExactCount", anyOwnerExactCount);
         report.put("anyOwnerNullCount", anyOwnerNullCount);
         report.put("anyNameMatchedCount", anyNameMatchedCount);
+        report.put("volumes", volumes);
+        report.put("shaftPathGroups", shaftGroupList);
         report.put("samples", samples);
         return report;
+    }
+
+    private void enrichSample(long mediaId, JSObject sample, boolean inspectExif) {
+        Uri uri = ContentUris.withAppendedId(Media.EXTERNAL_CONTENT_URI, mediaId);
+        JSObject extras = new JSObject();
+        try (Cursor c = resolver.query(uri, null, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                String[] names = c.getColumnNames();
+                for (int i = 0; i < names.length; i++) {
+                    String col = names[i];
+                    if (c.isNull(i)) continue;
+                    if (Media.DATA.equals(col)) {
+                        sample.put("dataPath", ShaftSession.sanitizeDataPath(c.getString(i)));
+                        continue;
+                    }
+                    if ("volume_name".equals(col)) {
+                        sample.put("volume", c.getString(i));
+                        continue;
+                    }
+                    if (CORE_COLUMNS.contains(col)) continue;
+                    int type = c.getType(i);
+                    if (type == Cursor.FIELD_TYPE_INTEGER) {
+                        long v = c.getLong(i);
+                        if (v != 0) extras.put(col, v);
+                    } else if (type == Cursor.FIELD_TYPE_FLOAT) {
+                        double v = c.getDouble(i);
+                        if (v != 0.0) extras.put(col, v);
+                    } else if (type == Cursor.FIELD_TYPE_STRING) {
+                        String raw = c.getString(i);
+                        if (raw != null && !raw.isEmpty()) {
+                            String safe = ShaftSession.sanitizeText(raw);
+                            if (safe.length() > 80) safe = safe.substring(0, 80) + "…";
+                            extras.put(col, safe);
+                        }
+                    }
+                }
+            }
+        } catch (RuntimeException ignored) {
+        }
+        sample.put("extraColumns", extras);
+        if (!inspectExif) return;
+        JSObject exif = new JSObject();
+        try (InputStream in = resolver.openInputStream(uri)) {
+            if (in != null) {
+                ExifInterface ei = new ExifInterface(in);
+                String[] tags = {
+                        ExifInterface.TAG_MAKE, ExifInterface.TAG_MODEL, ExifInterface.TAG_SOFTWARE,
+                        ExifInterface.TAG_DATETIME, ExifInterface.TAG_DATETIME_ORIGINAL,
+                        ExifInterface.TAG_USER_COMMENT, ExifInterface.TAG_IMAGE_DESCRIPTION,
+                        ExifInterface.TAG_ARTIST, ExifInterface.TAG_ORIENTATION
+                };
+                for (String tag : tags) {
+                    String v = ei.getAttribute(tag);
+                    if (v != null && !v.trim().isEmpty()) {
+                        String safe = ShaftSession.sanitizeText(v.trim());
+                        if (safe.length() > 80) safe = safe.substring(0, 80) + "…";
+                        exif.put(tag, safe);
+                    }
+                }
+            }
+        } catch (Exception e) {
+            exif.put("error", e.getClass().getSimpleName());
+        }
+        sample.put("exif", exif);
+    }
+
+    private static final class GroupAcc {
+        final String path;
+        final String owner;
+        int count;
+        long latestAddedAtMs;
+        String sampleShape;
+
+        GroupAcc(String path, String owner, long latestAddedAtMs, String sampleShape) {
+            this.path = path;
+            this.owner = owner;
+            this.latestAddedAtMs = latestAddedAtMs;
+            this.sampleShape = sampleShape;
+        }
     }
 }
