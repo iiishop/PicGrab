@@ -47,7 +47,7 @@ public class LedgerTest {
         assertTrue(rows.accept(1, ShaftSession.OWNER, ShaftSession.DIRECTORY, "a_1.jpg", false, 1));
         assertEquals(1, discover());
         assertEquals(0, discover());
-        assertEquals(1, first(Ledger.INBOX, 0));
+        assertEquals(1, first(Ledger.LEGACY_INBOX, 0));
     }
 
     private int discover() throws SQLException {
@@ -74,16 +74,16 @@ public class LedgerTest {
         assertThrows(SQLException.class, () -> execute("INSERT INTO themes VALUES (3,'a','a',2)"));
         discover();
         execute(Ledger.EXCLUDE,1,1,10);
-        assertEquals(-1, first(Ledger.INBOX,1));
-        assertEquals(1, first(Ledger.INBOX,2));
+        assertEquals(-1, first(Ledger.LEGACY_INBOX,1));
+        assertEquals(1, first(Ledger.LEGACY_INBOX,2));
         execute(Ledger.UNEXCLUDE,1,1);
-        assertEquals(1, first(Ledger.INBOX,1));
+        assertEquals(1, first(Ledger.LEGACY_INBOX,1));
         execute(Ledger.ASSIGN,1,"copy",1);
         assertEquals(0, discover());
-        for (int i = 0; i <= 2; i++) assertEquals(-1, first(Ledger.INBOX,i));
-        assertEquals(1, first(Ledger.ARCHIVED,1));
+        for (int i = 0; i <= 2; i++) assertEquals(-1, first(Ledger.LEGACY_INBOX,i));
+        assertEquals(1, first(Ledger.LEGACY_ARCHIVED,1));
         execute(Ledger.UNASSIGN,1);
-        assertEquals(1, first(Ledger.INBOX,2));
+        assertEquals(1, first(Ledger.LEGACY_INBOX,2));
     }
 
     @Test public void upgradePreservesLegacyIdsAndRegistersEveryNewChild() throws Exception {
@@ -93,7 +93,7 @@ public class LedgerTest {
         discover();
         execute(Ledger.ASSIGN,7,"copy",1);
         for (String sql : Ledger.DIRECTORY_V2) execute(sql);
-        assertEquals(1, first(Ledger.ARCHIVED,7));
+        assertEquals(1, first(Ledger.LEGACY_ARCHIVED,7));
         int parent = first(Ledger.THEMES + "WHERE t.subfolder_id=?",7);
         assertTrue(parent > 7);
         execute("INSERT INTO subfolders VALUES(8,?,'甲','甲',3)",parent);
@@ -105,6 +105,22 @@ public class LedgerTest {
             assertTrue(rows.next());
             assertEquals("收藏/角色/甲/立绘", rows.getString(1));
         }
+    }
+
+    @Test public void v2MigrationKeepsReferencesAndCopies() throws Exception {
+        execute("PRAGMA foreign_keys=ON");
+        execute("INSERT INTO themes VALUES(7,'甲','甲',1)");
+        for (String sql : Ledger.DIRECTORY_V2) execute(sql);
+        execute("INSERT INTO subfolders VALUES(42,7,'头像','头像',2)");
+        discover();
+        execute(Ledger.ASSIGN,42,"copy",1);
+        execute(Ledger.EXCLUDE,1,7,99);
+        execute("INSERT INTO transfers VALUES(1,'pending',0)");
+        for (String sql : Ledger.DIRECTORY_V3) execute(sql);
+        assertEquals(8, first("SELECT assigned_directory_id FROM photos WHERE stored_uri='copy' AND media_id=?",1));
+        assertEquals(99, first("SELECT excluded_at_ms FROM photo_theme_exclusions WHERE media_id=?",1));
+        assertEquals(0, first("SELECT undo FROM transfers WHERE media_id=?",1));
+        assertEquals(0, first("SELECT count(*) FROM pragma_foreign_key_check WHERE ?=1",1));
     }
 
     @Test public void pathSafety() {
@@ -119,7 +135,7 @@ public class LedgerTest {
         discover();
         execute(Ledger.CONFIG, 60000, 240000);
         db.rollback();
-        assertEquals(-1, first(Ledger.INBOX,0));
+        assertEquals(-1, first(Ledger.LEGACY_INBOX,0));
         assertEquals(120000, first("SELECT last_scan_end_ms FROM app_config WHERE id=?",1));
     }
 

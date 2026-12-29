@@ -29,10 +29,17 @@ final class TransferLedger {
             "attempts INTEGER NOT NULL DEFAULT 0," +
             "remote_path TEXT," +
             "last_error TEXT," +
-            "last_error_code TEXT" +
+            "last_error_code TEXT,phone_relative_dir TEXT" +
         ")",
         "CREATE INDEX IF NOT EXISTS by_transfer_state ON transfer_jobs(state, eligible_at_ms, created_at_ms)"
     };
+
+    static final String ADD_PHONE = "ALTER TABLE transfer_jobs ADD COLUMN phone_relative_dir TEXT";
+    static final String DROP_RETURNED = "DELETE FROM transfer_jobs WHERE state IN ('waiting','failed')" +
+            " AND phone_relative_dir=''";
+    static final String RETARGET = "UPDATE transfer_jobs SET relative_dir=phone_relative_dir,sha256=NULL," +
+            "size_bytes=0,last_error=NULL,last_error_code=NULL,state='waiting' WHERE state IN ('waiting','failed')" +
+            " AND phone_relative_dir<>'' AND relative_dir<>phone_relative_dir AND last_error_code IS NOT 'TARGET_CHANGED'";
 
     static String normalizeRelativeDir(String raw) {
         if (raw == null) throw new IllegalArgumentException("目标目录为空");

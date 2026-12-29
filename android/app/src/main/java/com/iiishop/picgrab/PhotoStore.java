@@ -41,7 +41,7 @@ final class PhotoStore extends SQLiteOpenHelper {
     private Set<Long> unavailable = Collections.emptySet();
 
     PhotoStore(Context context) {
-        super(context, new java.io.File(context.getNoBackupFilesDir(), "picgrab.db").getPath(), null, 2);
+        super(context, new java.io.File(context.getNoBackupFilesDir(), "picgrab.db").getPath(), null, 3);
         appContext = context.getApplicationContext();
         resolver = context.getContentResolver();
     }
@@ -49,11 +49,12 @@ final class PhotoStore extends SQLiteOpenHelper {
     @Override public void onConfigure(SQLiteDatabase db) { db.setForeignKeyConstraintsEnabled(true); }
     @Override public void onCreate(SQLiteDatabase db) {
         for (String sql : Ledger.SCHEMA) db.execSQL(sql);
-        onUpgrade(db, 1, 2);
+        onUpgrade(db, 1, 3);
     }
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        if (oldVersion != 1 || newVersion != 2) throw new IllegalStateException("数据库版本不兼容");
-        for (String sql : Ledger.DIRECTORY_V2) db.execSQL(sql);
+        if (oldVersion < 1 || oldVersion > 2 || newVersion != 3) throw new IllegalStateException("数据库版本不兼容");
+        if (oldVersion == 1) for (String sql : Ledger.DIRECTORY_V2) db.execSQL(sql);
+        for (String sql : Ledger.DIRECTORY_V3) db.execSQL(sql);
     }
 
     SQLiteDatabase db() { return getWritableDatabase(); }
@@ -99,21 +100,22 @@ final class PhotoStore extends SQLiteOpenHelper {
     // The discovery watermark says nothing about removals or restores.
     // Query the collection (which excludes trash), independently of path/date.
     private Set<Long> missingFromGallery() {
-        List<String> ids = new ArrayList<>();
+        Map<String,Long> sources = new HashMap<>();
         Set<Long> missing = new HashSet<>();
-        try (Cursor rows = db().rawQuery("SELECT media_id FROM photos WHERE assigned_subfolder_id IS NULL", null)) {
+        try (Cursor rows = db().rawQuery("SELECT media_id,stored_uri FROM photos WHERE assigned_directory_id IS NULL", null)) {
             while (rows.moveToNext()) {
                 missing.add(rows.getLong(0));
-                ids.add(rows.getString(0));
+                sources.put(rows.isNull(1) ? rows.getString(0) : Uri.parse(rows.getString(1)).getLastPathSegment(), rows.getLong(0));
             }
         }
+        List<String> ids = new ArrayList<>(sources.keySet());
         for (int start = 0; start < ids.size(); start += 400) {
             List<String> batch = ids.subList(start, Math.min(start + 400, ids.size()));
             String placeholders = String.join(",", Collections.nCopies(batch.size(), "?"));
             try (Cursor rows = resolver.query(Media.EXTERNAL_CONTENT_URI, new String[]{Media._ID},
                     Media._ID + " IN (" + placeholders + ")", batch.toArray(new String[0]), null)) {
                 if (rows == null) throw new IllegalStateException("图库不可用");
-                while (rows.moveToNext()) missing.remove(rows.getLong(0));
+                while (rows.moveToNext()) missing.remove(sources.get(rows.getString(0)));
             }
         }
         return Collections.unmodifiableSet(missing);
@@ -128,10 +130,48 @@ final class PhotoStore extends SQLiteOpenHelper {
         return list(Ledger.THEMES + "ORDER BY t.created_at_ms DESC,t.id DESC");
     }
 
+    JSArray directories() {
+        return list(Ledger.DIRECTORIES + "ORDER BY t.sort_count DESC,t.created_at_ms,t.id");
+    }
+
+    JSObject directory(String id) {
+        return one(Ledger.DIRECTORIES + "WHERE t.id=?", id);
+    }
+
+    JSObject createDirectory(String parent, String name) {
+        JSObject created = create(parent, name);
+        return parent == null ? directory(created.optString("id"))
+                : one(Ledger.DIRECTORIES + "WHERE t.subfolder_id=?", created.optString("id"));
+    }
+
+    JSObject directoryPhotos(String directory, boolean includeDeferred) {
+        JSArray photos = new JSArray();
+        int deferred = 0;
+        if (directory != null) {
+            directory(directory);
+            photos = list(Ledger.PHOTO + "WHERE assigned_directory_id=?" + Ledger.ORDER, directory);
+        }
+        String query = directory == null ? Ledger.ROOT + Ledger.ORDER
+                : "SELECT media_id,deferred_at_ms AS deferredAtMs FROM root_deferrals";
+        try (Cursor rows = db().rawQuery(query, null)) {
+            int column = rows.getColumnIndexOrThrow("deferredAtMs");
+            while (rows.moveToNext()) {
+                if (unavailable.contains(rows.getLong(0))) continue;
+                if (!rows.isNull(column)) {
+                    deferred++;
+                    if (!includeDeferred) continue;
+                }
+                if (directory == null) photos.put(row(rows));
+            }
+        }
+        return new JSObject().put("photos", photos).put("deferredCount", deferred);
+    }
+
     JSObject state(boolean watching) {
-        JSObject config = config();
-        return config.put("watching", watching).put("themes", themes())
-                .put("photos", inbox(config.optString("activeThemeId","0")));
+        JSObject root = directoryPhotos(null, false);
+        JSArray directories = directories();
+        return config().put("watching", watching).put("themes", directories).put("directories", directories)
+                .put("photos", root.optJSONArray("photos")).put("deferredCount", root.optInt("deferredCount"));
     }
 
     JSObject create(String parent, String raw) {

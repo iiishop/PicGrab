@@ -12,7 +12,7 @@ import java.util.List;
 /** Android SQLite persistence backing TransferEngine in a dedicated no-backup database. */
 final class TransferStore extends SQLiteOpenHelper implements TransferEngine.Store {
     TransferStore(Context context) {
-        super(context, new File(context.getNoBackupFilesDir(), "transfer_queue.db").getPath(), null, 1);
+        super(context, new File(context.getNoBackupFilesDir(), "transfer_queue.db").getPath(), null, 2);
     }
 
     @Override public void onCreate(SQLiteDatabase db) {
@@ -20,7 +20,7 @@ final class TransferStore extends SQLiteOpenHelper implements TransferEngine.Sto
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        for (String sql : TransferLedger.SCHEMA) db.execSQL(sql);
+        db.execSQL(TransferLedger.ADD_PHONE);
     }
 
     private static TransferEngine.Job readJob(Cursor c) {
@@ -40,12 +40,12 @@ final class TransferStore extends SQLiteOpenHelper implements TransferEngine.Sto
                 c.getInt(12),
                 c.isNull(13) ? null : c.getString(13),
                 c.isNull(14) ? null : c.getString(14),
-                c.isNull(15) ? null : c.getString(15));
+                c.isNull(15) ? null : c.getString(15), c.getString(16));
     }
 
     private static final String COLUMNS =
             "job_id,media_id,relative_dir,file_name,stored_uri,source_uri,sha256,size_bytes," +
-            "state,eligible_at_ms,created_at_ms,updated_at_ms,attempts,remote_path,last_error,last_error_code";
+            "state,eligible_at_ms,created_at_ms,updated_at_ms,attempts,remote_path,last_error,last_error_code,phone_relative_dir";
 
     @Override public TransferEngine.Job findByMediaId(long mediaId) {
         try (Cursor c = getReadableDatabase().rawQuery(
@@ -60,6 +60,7 @@ final class TransferStore extends SQLiteOpenHelper implements TransferEngine.Sto
         v.put("job_id", j.jobId);
         v.put("media_id", j.mediaId);
         v.put("relative_dir", j.relativeDir);
+        v.put("phone_relative_dir", j.phoneRelativeDir);
         v.put("file_name", j.fileName);
         if (j.storedUri != null) v.put("stored_uri", j.storedUri); else v.putNull("stored_uri");
         v.put("source_uri", j.sourceUri);
@@ -78,7 +79,12 @@ final class TransferStore extends SQLiteOpenHelper implements TransferEngine.Sto
 
     @Override public int deleteWaitingByMediaId(long mediaId) {
         return getWritableDatabase().delete(
-                "transfer_jobs", "media_id=? AND state='waiting'", new String[]{Long.toString(mediaId)});
+                "transfer_jobs", "media_id=? AND state IN ('waiting','failed')", new String[]{Long.toString(mediaId)});
+    }
+
+    @Override public void reconcileLocations() {
+        getWritableDatabase().execSQL(TransferLedger.DROP_RETURNED);
+        getWritableDatabase().execSQL(TransferLedger.RETARGET);
     }
 
     @Override public int recoverSending(long nowMs) {

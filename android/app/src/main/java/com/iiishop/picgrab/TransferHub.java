@@ -13,18 +13,25 @@ import org.json.JSONObject;
  * Process-wide singleton coordinator for the persistent offline transfer queue so
  * ShaftWatcherPlugin (archive/undo) and ComputerPlugin (sync/progress/retry) share one engine.
  */
-final class TransferHub {
+final class TransferHub implements AutoCloseable {
     private static volatile TransferHub instance;
 
     private final ContentResolver resolver;
     private final TransferStore store;
+    private final PhotoStore photos;
     private final TransferEngine engine;
     private volatile Runnable onQueueChanged;
 
-    private TransferHub(Context appContext) {
+    TransferHub(Context appContext) {
         resolver = appContext.getContentResolver();
+        photos = new PhotoStore(appContext);
         store = new TransferStore(appContext);
         engine = new TransferEngine(store);
+    }
+
+    @Override public void close() {
+        photos.close();
+        store.close();
     }
 
     static TransferHub get(Context context) {
@@ -47,22 +54,48 @@ final class TransferHub {
         if (cb != null) cb.run();
     }
 
-    TransferEngine.Job enqueue(long mediaId, String relativeDir, String fileName,
-            String storedUri, String sourceUri) {
-        TransferEngine.Job job = engine.enqueue(
-                mediaId, relativeDir, fileName, storedUri, sourceUri, System.currentTimeMillis());
-        notifyChanged();
-        return job;
+    // Commit the outbox with the photo. Serialize delivery with job claims, never with network I/O.
+    void commitLocation(Runnable commit) {
+        synchronized (engine) {
+            commit.run();
+            try {
+                reconcile();
+            } catch (RuntimeException pending) {
+                // The photo is already committed. Keep the outbox and block stale uploads.
+                android.util.Log.w("PicGrab", "手机位置待同步 " + pending.getClass().getSimpleName());
+                return;
+            }
+        }
+        try {
+            notifyChanged();
+        } catch (RuntimeException failure) {
+            android.util.Log.w("PicGrab", "传输状态通知失败 " + failure.getClass().getSimpleName());
+        }
     }
 
-    boolean cancelForUndo(long mediaId) {
-        boolean cancelled = engine.cancelForUndo(mediaId);
-        if (cancelled) notifyChanged();
-        return cancelled;
+    void reconcile() {
+        synchronized (engine) {
+            engine.pendingLocations(true);
+            try (android.database.Cursor rows = photos.db().rawQuery(
+                    "SELECT p.media_id,t.name,p.display_name,p.stored_uri,p.uri FROM location_changes c " +
+                    "JOIN photos p ON p.media_id=c.media_id LEFT JOIN themes t ON t.id=p.assigned_directory_id", null)) {
+                while (rows.moveToNext()) {
+                    long id = rows.getLong(0);
+                    long now = System.currentTimeMillis();
+                    if (rows.isNull(1)) engine.updatePhoneLocation(id, null, rows.getString(3), now);
+                    else engine.enqueue(id, rows.getString(1), rows.getString(2), rows.getString(3), rows.getString(4), now);
+                    photos.db().delete("location_changes", "media_id=?", new String[]{Long.toString(id)});
+                }
+            }
+            engine.pendingLocations(false);
+        }
     }
 
     int recoverOnBoot() {
-        return engine.recoverOnBoot(System.currentTimeMillis());
+        synchronized (engine) {
+            reconcile();
+            return engine.recoverOnBoot(System.currentTimeMillis());
+        }
     }
 
     int pauseWaitingForTargetChange() {
@@ -86,6 +119,7 @@ final class TransferHub {
     }
 
     TransferEngine.FlushResult flush(TransferTarget target, TransferEngine.Listener listener) {
+        reconcile();
         return engine.flush(System.currentTimeMillis(), this::openLocalContent, target, listener);
     }
 
@@ -111,6 +145,7 @@ final class TransferHub {
                     .put("jobId", j.jobId)
                     .put("mediaId", j.mediaId)
                     .put("relativeDir", j.relativeDir)
+                    .put("phoneRelativeDir", j.phoneRelativeDir == null ? JSONObject.NULL : j.phoneRelativeDir)
                     .put("fileName", j.fileName)
                     .put("state", j.state)
                     .put("attempts", j.attempts)
