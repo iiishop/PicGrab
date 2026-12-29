@@ -982,10 +982,18 @@ main > [role='alert'] {
 
 /* DEA-1005: background task activity, batch receipt metadata & local entry protection */
 .library-status[role='status'] {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
   line-height: 1.2;
+}
+.library-status .sr-sep {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 .library-status em {
   font-style: normal;

@@ -450,8 +450,15 @@ export default function App() {
             )}
             {lib.processing ? (
               <small className="library-status" role="status">
-                正在处理
-                {tasks.pending.totalRemaining > 0 ? <em>剩 {tasks.pending.totalRemaining} 张</em> : '…'}
+                <span>正在处理</span>
+                {tasks.pending.totalRemaining > 0 ? (
+                  <>
+                    <span className="sr-sep"> · </span>
+                    <em>剩 {tasks.pending.totalRemaining} 张</em>
+                  </>
+                ) : (
+                  '…'
+                )}
               </small>
             ) : !selected && (
               <small className={state.watching ? 'library-status live' : 'library-status'}>

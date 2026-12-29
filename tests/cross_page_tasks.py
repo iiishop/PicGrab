@@ -185,8 +185,7 @@ def exercise_main_cross_page(page, port: int, record_pace: bool = False):
 
     # Immediately verify non-blocking state & task visibility.
     expect(page.locator(".photo")).to_have_count(6)
-    expect(page.get_by_role("status")).to_contain_text("正在处理")
-    expect(page.get_by_role("status")).to_contain_text("剩 6 张")
+    expect(page.get_by_role("status")).to_contain_text("正在处理 · 剩 6 张")
     expect(page.locator(".task-activity")).to_contain_text("批次 #1 · 归档到 甲（0/6）")
     expect(page.locator(".directory-strip button").filter(has_text="甲")).to_contain_text("+6")
 
@@ -227,8 +226,7 @@ def exercise_main_cross_page(page, port: int, record_pace: bool = False):
         page.evaluate("window.__releaseNextJia(1)")
         page.wait_for_timeout(40)
     expect(page.locator(".task-activity")).to_contain_text("批次 #1 · 归档到 甲（2/6）")
-    expect(page.get_by_role("status")).to_contain_text("正在处理")
-    expect(page.get_by_role("status")).to_contain_text("剩 4 张")
+    expect(page.get_by_role("status")).to_contain_text("正在处理 · 剩 4 张")
     pause(350)
 
     # Return to 根目录 while 4 photos of Batch #1 are STILL in flight!
