@@ -872,6 +872,7 @@ def exercise_visual_dock_and_folder_ux(page, port: int, out_dir: Path | None = N
         }""")
         assert hit_check["aboveDock"] and hit_check["mainHit"]["ok"] and hit_check["childHit"]["ok"], (label, hit_check)
         if out_dir:
+            page.wait_for_function("() => !document.querySelector('.sort-light, .departing')")
             page.screenshot(path=out_dir / f"iris-{label}.png")
 
     # Check 1a (single-layer dock) + Check 2 (inline guard note visible on Folders tab!).
