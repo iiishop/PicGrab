@@ -1,3 +1,4 @@
+import { DirectoryLabel } from './DirectoryLabel'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { transition } from './transition'
@@ -22,6 +23,17 @@ import {
   type CompletedReceipt,
 } from './taskCoordinator'
 import { reason, useLibrary } from './useLibrary'
+
+function ReceiptMessage({ message }: { message: string }) {
+  const destination = message.match(/^(.*?已(?:归档到|退回) )(.+)$/)
+  if (!destination) return <span>{message}</span>
+  return (
+    <span className="receipt-message">
+      {destination[1]}
+      <DirectoryLabel path={destination[2]} />
+    </span>
+  )
+}
 
 export default function App() {
   const [tab, switchTab] = useState<'inbox' | 'folders' | 'transfer'>('inbox')
@@ -399,38 +411,6 @@ export default function App() {
             {lib.error} · 重试刷新
           </button>
         )}
-        {problemText && (
-          <div className="problem-bar">
-            <button
-              role="alert"
-              onClick={() => {
-                warn('')
-                coordinator.dismissFailedTask()
-                if (press === undefined && inbox) void lib.reconcileCurrentScope()
-              }}
-            >
-              {problemText} · <span className="nowrap">重新选择 ×</span>
-            </button>
-            {latestFailed && (
-              <button
-                type="button"
-                className="retry-failed"
-                disabled={blocked}
-                onClick={() => retryFailed(latestFailed.id)}
-              >
-                重试失败 ({latestFailed.failed.length})
-              </button>
-            )}
-          </div>
-        )}
-        {tasks.recoveries.length > 0 && (
-          <div className="recovery-bar" aria-live="polite">
-            <span>{tasks.recoveries.map((r) => r.summary).join('；')}</span>
-            <button type="button" onClick={() => coordinator.dismissRecoveries()}>
-              知道了
-            </button>
-          </div>
-        )}
         <div className="panel" hidden={!inbox}>
           <header>
             {visit && directoryId === visit.target ? (
@@ -450,40 +430,38 @@ export default function App() {
               )
             )}
             <h1 className="directory-path" title={path}>
-              {path}
+              <DirectoryLabel path={path} />
             </h1>
-            {lib.processing && (
-              <small role="status" className="processing-status">
-                正在处理{tasks.pending.totalRemaining ? ` · 剩 ${tasks.pending.totalRemaining} 张` : '…'}
-              </small>
-            )}
             {selected ? (
               <button className="select-mode" disabled={blocked} onClick={() => select(undefined)}>
                 取消 · {selected.size} 张
               </button>
-            ) : (
-              <>
-                {!!state.photos.length && (
-                  <button
-                    className="select-mode"
-                    disabled={blocked}
-                    onClick={() => {
-                      selectionVersion.current++
-                      select(new Map())
-                    }}
-                  >
-                    多选
-                  </button>
-                )}
-                {!lib.processing && (
-                  <small className={state.watching ? 'live' : ''}>
-                    {state.watching ? '监听中' : '未就绪'}
-                  </small>
-                )}
-                <button disabled={busy} aria-label="设置" onClick={() => configure(true)}>
-                  设置
-                </button>
-              </>
+            ) : !!state.photos.length && (
+              <button
+                className="select-mode"
+                disabled={blocked}
+                onClick={() => {
+                  selectionVersion.current++
+                  select(new Map())
+                }}
+              >
+                多选
+              </button>
+            )}
+            {lib.processing ? (
+              <small className="library-status" role="status">
+                正在处理
+                {tasks.pending.totalRemaining > 0 ? <em>剩 {tasks.pending.totalRemaining} 张</em> : '…'}
+              </small>
+            ) : !selected && (
+              <small className={state.watching ? 'library-status live' : 'library-status'}>
+                {state.watching ? '监听中' : '未就绪'}
+              </small>
+            )}
+            {!selected && (
+              <button disabled={busy} aria-label="设置" onClick={() => configure(true)}>
+                设置
+              </button>
             )}
           </header>
           <div key={path} className="directory-strip" {...drag.handlers}>
@@ -505,7 +483,7 @@ export default function App() {
               const pending = tasks.pending.byDirectory.get(d.id) ?? 0
               return (
                 <button data-folder={d.id} key={d.id} disabled={busy} onClick={() => go(d.id)}>
-                  <span>{d.name}</span>
+                  <DirectoryLabel path={d.name} />
                   <small>
                     {d.photoCount}
                     {pending > 0 && <em className="folder-pending">+{pending}</em>}
@@ -528,7 +506,7 @@ export default function App() {
                 '轻点勾选，长按已选图片一起拖动'
               ) : (
                 <>
-                  长按图片拖入目录，上拖可复制或移除，下拖
+                  长按拖入目录，上拖复制或移除，下拖
                   {current ? '退回上一级' : deferred ? '恢复到根目录' : '暂不分拣'}
                 </>
               )}
@@ -626,6 +604,38 @@ export default function App() {
             }}
           />
         </div>
+        {problemText && (
+          <div className="problem-bar">
+            <button
+              role="alert"
+              onClick={() => {
+                warn('')
+                coordinator.dismissFailedTask()
+                if (press === undefined && inbox) void lib.reconcileCurrentScope()
+              }}
+            >
+              {problemText} · <span className="nowrap">重新选择 ×</span>
+            </button>
+            {latestFailed && (
+              <button
+                type="button"
+                className="retry-failed"
+                disabled={blocked}
+                onClick={() => retryFailed(latestFailed.id)}
+              >
+                重试失败 ({latestFailed.failed.length})
+              </button>
+            )}
+          </div>
+        )}
+        {tasks.recoveries.length > 0 && (
+          <div className="recovery-bar" aria-live="polite">
+            <span>{tasks.recoveries.map((r) => r.summary).join('；')}</span>
+            <button type="button" onClick={() => coordinator.dismissRecoveries()}>
+              知道了
+            </button>
+          </div>
+        )}
         {showDock && (
           <div className="activity-dock">
             {activeTasks.length > 0 && (
@@ -689,7 +699,7 @@ export default function App() {
                         <img src={src(r.entries[0].photo)} alt="" />
                       )}
                       <p className="receipt-body">
-                        <strong>{r.message}</strong>
+                        <ReceiptMessage message={r.message} />
                         <small className="receipt-meta">
                           {r.summaryLabel} · {formatEntryPreview(r.entries, 2)}
                         </small>

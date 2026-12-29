@@ -233,6 +233,7 @@ h2 span {
   margin: 8px 0 24px;
 }
 nav {
+  order: 3;
   height: 64px;
   position: relative;
   border: 0;
@@ -608,10 +609,9 @@ aside div {
   animation: rise var(--transition);
 }
 aside {
-  position: absolute;
-  bottom: 80px;
-  left: 16px;
-  right: 16px;
+  order: 2;
+  flex: none;
+  padding: 0 16px 4px;
   max-height: 40%;
   overflow: auto;
 }
@@ -768,12 +768,58 @@ nav [aria-pressed='true'] svg .folder-body {
   fill: currentColor;
 }
 
-.directory-path {
-  overflow-wrap: anywhere;
+.path-part {
+  display: flex;
+  min-width: 0;
+  white-space: nowrap;
+}
+.path-part bdi {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.path-part i {
+  flex: none;
+}
+small.path-part {
+  font-size: 12px;
+  line-height: 16px;
+  letter-spacing: normal;
+}
+.receipt-message {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 4px;
+  min-width: 0;
+}
+.receipt-message small {
+  grid-row: 1;
+  grid-column: 1 / -1;
+}
+.library-status {
+  flex: 0 0 64px;
+  font-size: 12px;
+  white-space: nowrap;
+  justify-content: center;
+  text-align: center;
+}
+.library-status[role='status'] {
+  color: var(--color-system-blue);
+}
+main > [role='alert'] {
+  order: 1;
+  flex: none;
+  max-height: 20%;
+  overflow: auto;
+  margin: 4px 16px;
+  padding: 6px 12px;
+  border-radius: var(--radius-inputs);
+  background: white;
 }
 
-.panel > header {
-  gap: 14px;
+.panel:has(> .directory-strip) > header,
+.directory-browser > header {
+  gap: 8px;
+  padding-inline: 20px;
 }
 .panel > .directory-strip {
   display: flex;
@@ -801,9 +847,7 @@ nav [aria-pressed='true'] svg .folder-body {
   box-shadow: none;
 }
 .directory-strip span {
-  max-width: 60vw;
-  text-overflow: ellipsis;
-  overflow: hidden;
+  max-width: 46vw;
 }
 .directory-strip + .scroll {
   padding-top: 14px;
@@ -931,11 +975,23 @@ nav [aria-pressed='true'] svg .folder-body {
   border-left: 1px solid var(--line);
   padding-left: 12px;
 }
+.directory-item button > small,
 .directory-browser header small {
   white-space: nowrap;
 }
 
 /* DEA-1005: background task activity, batch receipt metadata & local entry protection */
+.library-status[role='status'] {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  line-height: 1.2;
+}
+.library-status em {
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 500;
+}
 .processing-status {
   white-space: nowrap;
   color: var(--color-system-blue);
@@ -949,13 +1005,18 @@ nav [aria-pressed='true'] svg .folder-body {
 }
 .problem-bar,
 .recovery-bar {
+  order: 1;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 16px;
+  margin: 4px 16px;
+  padding: 6px 12px;
   background: var(--color-card-white);
-  border-bottom: 1px solid var(--line);
+  border-radius: var(--radius-inputs);
+  box-shadow: var(--surface);
   flex: none;
+  max-height: 20%;
+  overflow: auto;
 }
 .problem-bar [role='alert'] {
   flex: 1;
@@ -989,6 +1050,7 @@ nav [aria-pressed='true'] svg .folder-body {
   min-height: 0;
 }
 .activity-dock {
+  order: 2;
   flex: none;
   padding: 6px 16px 8px;
   display: flex;
@@ -998,7 +1060,9 @@ nav [aria-pressed='true'] svg .folder-body {
   background: var(--color-apple-grey);
 }
 .activity-dock aside {
+  order: 0;
   position: static;
+  padding: 0;
   max-height: 28vh;
   overflow: auto;
 }
@@ -1015,15 +1079,11 @@ nav [aria-pressed='true'] svg .folder-body {
   text-align: left;
   gap: 2px;
 }
-.receipt-body strong {
-  display: block;
-  max-width: 100%;
+.receipt-body > span {
+  flex: none;
   font-size: 14px;
   font-weight: 500;
   line-height: 1.35;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .receipt-meta,
 .task-info small {

@@ -1,3 +1,4 @@
+import { DirectoryLabel } from './DirectoryLabel'
 import { useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react'
 import type { Directory } from './native/picgrabPlugin'
 import { FolderIcon } from './Sorter'
@@ -66,7 +67,9 @@ export function FolderBrowser({
     <div className="panel directory-browser" hidden={!active}>
       <header>
         {history.length > 0 && <button onClick={back}>‹ 返回</button>}
-        <h1>{query ? '搜索结果' : parent?.relativePath ?? '文件夹'}</h1>
+        <h1>
+          <DirectoryLabel path={query ? '搜索结果' : parent?.relativePath ?? '文件夹'} />
+        </h1>
         {processing && (
           <small role="status" className="processing-status">
             正在处理{pendingTotal ? ` · 剩 ${pendingTotal} 张` : '…'}
