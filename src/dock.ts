@@ -1,7 +1,7 @@
 import {
   clamp,
   distance,
-  dockGeometry,
+  type dockGeometry,
   dockHit,
   dockWidth,
   dropTransform,
@@ -15,18 +15,23 @@ import {
 export function dock(
   root: HTMLElement,
   start: Point,
-  targets: Target[],
+  layout: Point & { targets: Target[] },
   hub: Target,
   rows: Target[],
+  g: ReturnType<typeof dockGeometry>,
   reduced: boolean,
   highlight: (t?: Target) => void,
   onEngaged?: (engaged: boolean) => void,
 ) {
-  const g = dockGeometry(hub, innerWidth, root.clientHeight, rows.length)
+  const { targets } = layout
+  const width = g.left + dockWidth
   const shade = root.querySelector<HTMLElement>('.dock-shade')!
   const spokes = root.querySelectorAll<HTMLElement>('.spoke')
   const items = root.querySelectorAll<HTMLElement>('.dock-item')
   const lines = root.querySelectorAll<SVGPathElement>('.dock-lines path')
+  const labels = Array.from(items, item => item.querySelector('span')!)
+  const bound: number[] = []
+  const slot = (row: number) => row % items.length
   let open = false,
     progress = 0,
     speed = 0,
@@ -41,9 +46,8 @@ export function dock(
   let lastMove = 0
   const pic = root.querySelector<HTMLElement>('.mini')!
   // For left-side bubbles the preview fits between the bubble and the list.
-  const center = pic.offsetLeft + pic.offsetWidth / 2
   const previewX = g.pivot < 130 ? Math.min(g.left - 70, g.pivot + 90) : g.pivot - 90
-  const shift = pic.classList.contains('stack') ? 0 : previewX - center
+  const shift = pic.classList.contains('stack') ? 0 : previewX - layout.x
   let ordinary: Target | undefined
   let lastEngaged = false
 
@@ -61,14 +65,14 @@ export function dock(
     if (open && progress > 0.78) readyAt ??= finger
     const next = open && progress > 0.78 && armed ? dockHit(g, finger, offset, index) : -1
     if (next !== index) {
+      if (index >= 0) items[slot(index)].classList.remove('hit')
       index = next
+      if (index >= 0) items[slot(index)].classList.add('hit')
       highlight(rows[index])
     }
   }
-  function draw() {
-    const merge = clamp(progress / 0.48),
-      spread = clamp((progress - 0.44) / 0.56)
-    const pivot = hub.x + (g.pivot - hub.x) * progress
+  function drawRing(pivot: number) {
+    const merge = clamp(progress / 0.48)
     shade.style.opacity = String(progress)
     // Reduced motion snaps progress to 0 or 1, keeping the preview clear of the rows.
     pic.style.translate = shift * progress + 'px'
@@ -100,14 +104,25 @@ export function dock(
           ? `blur(${stretch * 2}px) drop-shadow(${-dx * stretch * 0.08}px ${-dy * stretch * 0.08}px 4px #fff9)`
           : ''
     })
+  }
+  function draw(previous: number) {
+    const spread = clamp((progress - 0.44) / 0.56)
+    const pivot = hub.x + (g.pivot - hub.x) * progress
+    // Once open, only the list follows the finger.
+    if (previous !== 1 || progress !== 1) drawRing(pivot)
     // Only the visible window and the rows leaving it need style updates.
     const first = Math.max(0, Math.floor(offset / pitch) - 1)
-    const end = Math.min(items.length, Math.ceil((offset + g.bottom - g.top) / pitch) + 1)
+    const end = Math.min(rows.length, Math.ceil((offset + g.bottom - g.top) / pitch) + 1)
     for (let i = first; i < end; i++) {
-      const item = items[i]
+      const k = slot(i)
+      const item = items[k]
+      if (bound[k] !== i) {
+        labels[k].textContent = rows[i].folder!.name
+        bound[k] = i
+      }
       const rest = g.top + pitch * (i + 0.5) - offset
       const visible = clamp((Math.min(rest - g.top, g.bottom - rest) + 30) / 44)
-      const line = lines[i]
+      const line = lines[k]
       if (!visible || !spread) {
         item.style.opacity = line.style.opacity = '0'
         continue
@@ -116,8 +131,8 @@ export function dock(
       const near = Math.exp(-((dy ** 2 + Math.max(0, g.left - finger.x) ** 2) / 9500))
       const scale = (0.16 + 0.84 * spread) * (1 + near * (reduced ? 0.09 : 0.27))
       const y = hub.y + (rest - hub.y + (reduced ? 0 : dy * near * 0.16)) * spread
-      const x = (pivot - innerWidth) * (1 - spread)
-      const tip = innerWidth + x - dockWidth * scale
+      const x = (pivot - width) * (1 - spread)
+      const tip = width + x - dockWidth * scale
       item.style.transform = `translate(${x}px,${y - 22}px) scale(${scale})`
       item.style.opacity = String(visible * spread)
       line.setAttribute('d', `M${pivot} ${hub.y} C${pivot + 40} ${hub.y} ${tip - 44} ${y} ${tip + 1} ${y}`)
@@ -140,7 +155,7 @@ export function dock(
     updateHit()
     syncEngaged()
     if (!open && previous >= 0.18 && progress < 0.18) highlight(ordinary)
-    draw()
+    draw(previous)
     if (progress !== Number(open) || scrolling) frame = requestAnimationFrame(tick)
   }
   function schedule() {
@@ -191,7 +206,7 @@ export function dock(
       return undefined
     },
     engaged: () => open || progress >= 0.18,
-    goal: () => items[index],
+    goal: () => items[slot(index)],
     stop: () => cancelAnimationFrame(frame),
   }
 }

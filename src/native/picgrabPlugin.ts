@@ -62,6 +62,9 @@ export interface PicGrabStore {
   listDirectories(): Promise<{ directories: Directory[] }>
   createDirectory(options: { parentId: number | null; name: string }): Promise<Directory>
   listDirectoryPhotos(options: { directoryId: number | null; includeDeferred?: boolean }): Promise<Photos>
+  sortPhotos?(options: { entryIds: number[]; targetDirectoryId: number; viaDirectoryId?: number }): Promise<{
+    results: (EntryId & ({ move: Move } | { error: { code: string; message: string } }))[]
+  }>
   sortPhoto(options: EntryId & { targetDirectoryId: number; viaDirectoryId?: number }): Promise<Move>
   returnPhotoToParent(options: EntryId): Promise<Move>
   deferPhoto(options: EntryId): Promise<void>

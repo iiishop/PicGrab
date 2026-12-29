@@ -907,3 +907,72 @@ test('unresolved interrupted journal uses unique cross-restart identity and surv
   assert.equal(persisted.length, 1)
   assert.equal(persisted[0].batchNo, 2)
 })
+
+test('sortPhotos batch bridge integrates with TaskCoordinator hooks, out-of-order completion, partial failure, and undo', async (t) => {
+  const { store, directories, dir, rootPhotos, yiPhotos, TaskCoordinator } = await setupFixture(t)
+  const jia = dir('甲')
+  const yiSub = dir('乙/精选')
+  const coord = new TaskCoordinator({ store, storage: null })
+  const selected = rootPhotos.slice(0, 6)
+  const failEntryId = selected[2].entryId
+
+  const batchGate = deferredPromise()
+  const origSort = store.sortPhoto.bind(store)
+  store.sortPhotos = async ({ entryIds, targetDirectoryId, viaDirectoryId }) => {
+    await batchGate.promise
+    const results = []
+    for (const entryId of entryIds) {
+      if (entryId === failEntryId) {
+        results.push({ entryId, error: { code: 'PERMISSION', message: '请允许访问所有照片' } })
+      } else {
+        const move = await origSort({ entryId, targetDirectoryId, viaDirectoryId })
+        results.push({ entryId, move })
+      }
+    }
+    return { results }
+  }
+
+  // Batch #1 runs over store.sortPhotos (DEA-1004 native bridge).
+  const sub1 = coord.submitCommit({
+    photos: selected,
+    choice: { folder: jia },
+    sourceScope: root,
+    sourcePath: '根目录',
+    directories,
+    batch: true,
+  })
+  // Entries in the in-flight sortPhotos group are immediately marked running & protected.
+  assert.equal(coord.getSnapshot().activeTasks.length, 1)
+  assert.equal(coord.getSnapshot().activeTasks[0].entries.every((e) => e.state === 'running'), true)
+
+  // While batch #1 is waiting on sortPhotos, batch #2 completes in 乙 -> 乙/精选 out of order.
+  const sub2 = coord.submitCommit({
+    photos: [yiPhotos[0]],
+    choice: { folder: yiSub },
+    sourceScope: { directoryId: dir('乙').id, deferred: false },
+    sourcePath: '乙',
+    directories,
+    batch: false,
+  })
+  await sub2.promise
+  assert.equal(coord.getSnapshot().receipts[0].batchNo, 2)
+
+  // Release batch #1: 5 succeed, 1 fails with PERMISSION.
+  batchGate.resolve()
+  await sub1.promise
+  const snap = coord.getSnapshot()
+  assert.equal(snap.activeTasks.length, 0)
+  // Newer receipt #2 stays on top; #1 carries only the 5 succeeded entries; failedBatch carries the 1 failure.
+  assert.deepEqual(snap.receipts.map((r) => [r.batchNo, r.entries.length]), [
+    [2, 1],
+    [1, 5],
+  ])
+  assert.equal(snap.failedTasks.length, 1)
+  assert.deepEqual(snap.failedTasks[0].failed.map((f) => f.photo.entryId), [failEntryId])
+
+  // Undo batch #1 restores the 5 succeeded photos to root cleanly without disturbing #2.
+  const receipt1 = snap.receipts.find((r) => r.batchNo === 1)
+  await coord.submitUndo(receipt1.id).promise
+  assert.equal((await store.listDirectoryPhotos({ directoryId: jia.id })).photos.length, 0)
+  assert.equal((await store.listDirectoryPhotos({ directoryId: yiSub.id })).photos.length, 1)
+})

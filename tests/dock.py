@@ -408,6 +408,10 @@ def exercise(page, reduced=False, children=False, batch=False):
     pause(650)
     load(16)
     start(16)
+    # Eleven visible rows and up to three partial/overscan slots at 915px.
+    # The last row must reuse a slot, then still submit its own folder.
+    assert page.locator(".dock-item").count() <= 14
+    assert page.locator(".dock-lines path").count() == page.locator(".dock-item").count()
     pause(440)
     move(354, 741, 24)
     expect(hit).to_have_text("雨季")
@@ -415,6 +419,7 @@ def exercise(page, reduced=False, children=False, batch=False):
     expect(hit).to_have_text("花火")
     move(354, 741, 26)
     expect(hit).to_have_text("雨季")
+    expect(page.locator(".hit")).to_have_count(1)
     pause(350)
     finish()
     expect(page.locator("aside")).to_contain_text("雨季")

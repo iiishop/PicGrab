@@ -155,9 +155,19 @@ public class ShaftWatcherPlugin extends Plugin {
 
     // Register before querying so changes during the transaction are queued.
     private void observe() {
-        observer = new ContentObserver(new Handler(Looper.myLooper())) {
+        Handler worker = new Handler(Looper.myLooper());
+        observer = new ContentObserver(worker) {
+            private boolean scheduled;
+
             @Override public void onChange(boolean selfChange) {
-                if (observer == this) refresh();
+                if (observer != this || scheduled) return;
+                // Insert, close and publish can all notify for one copy. Scan the complete
+                // event window once, without extending the deadline on a busy gallery.
+                scheduled = true;
+                worker.postDelayed(() -> {
+                    scheduled = false;
+                    if (observer == this) refresh();
+                }, 80);
             }
         };
         resolver().registerContentObserver(IMAGES, true, observer);
@@ -179,17 +189,23 @@ public class ShaftWatcherPlugin extends Plugin {
             JSObject data = action.run();
             if (data == null) call.resolve();
             else call.resolve(data);
-        } catch (android.database.sqlite.SQLiteConstraintException e) {
-            call.reject("目录重名或关联记录不存在", "CONSTRAINT");
-        } catch (IllegalArgumentException e) {
-            call.reject(e.getMessage(), "INVALID");
-        } catch (SecurityException e) {
-            call.reject("请允许访问所有照片", "PERMISSION");
-        } catch (Exception e) {
-            call.reject("图库或存储操作失败，请检查权限和可用空间后重试", "STORAGE");
+        } catch (Exception failure) {
+            JSObject error = error(failure);
+            call.reject(error.optString("message"), error.optString("code"));
         } finally {
             android.os.Trace.endSection();
         }
+    }
+
+    private static JSObject error(Exception failure) {
+        JSObject error = new JSObject();
+        if (failure instanceof android.database.sqlite.SQLiteConstraintException)
+            return error.put("code", "CONSTRAINT").put("message", "目录重名或关联记录不存在");
+        if (failure instanceof IllegalArgumentException)
+            return error.put("code", "INVALID").put("message", failure.getMessage());
+        if (failure instanceof SecurityException)
+            return error.put("code", "PERMISSION").put("message", "请允许访问所有照片");
+        return error.put("code", "STORAGE").put("message", "图库或存储操作失败，请检查权限和可用空间后重试");
     }
 
     private static long number(PluginCall call, String key) {
@@ -275,6 +291,34 @@ public class ShaftWatcherPlugin extends Plugin {
 
     @PluginMethod public void listDirectoryPhotos(PluginCall call) {
         run(call, () -> store.directoryPhotos(directoryId(call, "directoryId"), call.getBoolean("includeDeferred", false)));
+    }
+
+    @PluginMethod public void sortPhotos(PluginCall call) {
+        run(call, () -> {
+            org.json.JSONArray ids = call.getData().optJSONArray("entryIds");
+            if (ids == null || ids.length() == 0 || ids.length() > 16)
+                throw new IllegalArgumentException("归档数量无效");
+            String target = id(call, "targetDirectoryId");
+            String via = call.getData().isNull("viaDirectoryId") ? null : id(call, "viaDirectoryId");
+            java.util.Set<Long> entries = new java.util.LinkedHashSet<>();
+            for (int i = 0; i < ids.length(); i++) {
+                Object value = ids.opt(i);
+                if (!(value instanceof Number n) || n.longValue() <= 0 || n.doubleValue() != n.longValue()
+                        || !entries.add(n.longValue())) throw new IllegalArgumentException("图片编号无效");
+            }
+            org.json.JSONArray results = new org.json.JSONArray();
+            for (long entry : entries) {
+                JSObject row = new JSObject().put("entryId", entry);
+                try {
+                    if (!hasAccess()) throw new SecurityException();
+                    row.put("move", archives.sort(Long.toString(entry), target, via));
+                } catch (Exception failure) {
+                    row.put("error", error(failure));
+                }
+                results.put(row);
+            }
+            return new JSObject().put("results", results);
+        });
     }
 
     @PluginMethod public void sortPhoto(PluginCall call) {
