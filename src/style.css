@@ -216,8 +216,11 @@ small,
   padding: 32px 24px 128px;
   overflow: auto;
   overscroll-behavior: contain;
-  overflow-anchor: auto;
+  overflow-anchor: none;
   flex: 1;
+}
+.scroll:has(> .gallery) {
+  overflow-anchor: auto;
 }
 h2 span {
   font-size: 17px;
