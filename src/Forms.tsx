@@ -1,4 +1,5 @@
 import { useState, useLayoutEffect } from 'react'
+import { formatScanDiagnostic, summarizeScanDiagnostic, type ScanDiagnostic } from './diagnostic'
 import { directory, picGrabStore as store, type Theme } from './native/picgrabPlugin'
 import { reason, type useLibrary } from './useLibrary'
 export type Library = ReturnType<typeof useLibrary>
@@ -23,6 +24,10 @@ export function TimeForm({
   const [time, setTime] = useState(initial.slice(-5))
   const [error, fail] = useState(''),
     [result, report] = useState('')
+  const [diag, setDiag] = useState<ScanDiagnostic>()
+  const [diagBusy, setDiagBusy] = useState(false)
+  const [diagError, setDiagError] = useState('')
+  const [copied, setCopied] = useState('')
   const value = Date.parse(date + 'T' + time)
   const earlier = old !== null && value < old
   const invalid =
@@ -47,6 +52,42 @@ export function TimeForm({
         : earlier
           ? '保存并补扫'
           : '保存'
+  async function runDiagnostic() {
+    if (diagBusy || lib.busy) return
+    setDiagBusy(true)
+    setDiagError('')
+    setCopied('')
+    try {
+      setDiag(await store.diagnoseScan())
+    } catch (e) {
+      setDiagError(reason(e))
+    } finally {
+      setDiagBusy(false)
+    }
+  }
+  async function copyDiagnostic() {
+    if (!diag) return
+    const text = formatScanDiagnostic(diag)
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text)
+      } else {
+        const box = document.createElement('textarea')
+        box.value = text
+        box.setAttribute('readonly', '')
+        box.style.position = 'fixed'
+        box.style.opacity = '0'
+        document.body.append(box)
+        box.select()
+        const ok = document.execCommand('copy')
+        box.remove()
+        if (!ok) throw new Error('copy failed')
+      }
+      setCopied('已复制脱敏报告')
+    } catch {
+      setCopied('无法自动复制，请长按下方报告文本手动复制')
+    }
+  }
   return (
     <form
       className={close ? 'settings' : 'card welcome'}
@@ -126,18 +167,50 @@ export function TimeForm({
         </button>
       </section>
       {close && (
-        <section className="details">
-          <p>
-            上次启动扫描截至
-            <br />
-            {lib.state!.lastScanEndMs === null ? '—' : stamp(lib.state!.lastScanEndMs)}
-          </p>
-          <p>
-            归档根目录
-            <br />
-            {root}
-          </p>
-        </section>
+        <>
+          <section className="details">
+            <p>
+              上次启动扫描截至
+              <br />
+              {lib.state!.lastScanEndMs === null ? '—' : stamp(lib.state!.lastScanEndMs)}
+            </p>
+            <p>
+              归档根目录
+              <br />
+              {root}
+            </p>
+          </section>
+          <section className="diagnostic">
+            <h2>扫描诊断</h2>
+            <p>仅在本机检查图库元信息统计，不含图片和作品标题，用于定位漏扫原因。</p>
+            <div className="diag-actions">
+              <button
+                type="button"
+                className="primary"
+                disabled={diagBusy || lib.busy}
+                onClick={() => void runDiagnostic()}
+              >
+                {diagBusy ? '诊断中…' : diag ? '重新诊断' : '运行扫描诊断'}
+              </button>
+              {diag && (
+                <button type="button" className="secondary" onClick={() => void copyDiagnostic()}>
+                  复制脱敏报告
+                </button>
+              )}
+            </div>
+            {(diagError || copied) && (
+              <p className="hint" role={diagError ? 'alert' : 'status'}>
+                {diagError || copied}
+              </p>
+            )}
+            {diag && (
+              <div className="diag-body">
+                <p className="diag-verdict">{summarizeScanDiagnostic(diag)}</p>
+                <pre className="diag-report">{formatScanDiagnostic(diag)}</pre>
+              </div>
+            )}
+          </section>
+        </>
       )}
     </form>
   )

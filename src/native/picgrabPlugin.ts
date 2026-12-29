@@ -1,5 +1,8 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
+import type { ScanDiagnostic } from '../diagnostic'
 import type { Photo } from '../layout'
+
+export type { ScanDiagnostic, ScanDiagnosticSample } from '../diagnostic'
 
 export type Theme = { id: number; name: string; createdAtMs: number }
 type ThemeId = { themeId: number }
@@ -37,6 +40,7 @@ export interface PicGrabStore {
   undoExcludePhoto(options: MediaId & ThemeId): Promise<void>
   archivePhoto(options: MediaId & FolderId): Promise<void>
   undoArchivePhoto(options: MediaId): Promise<void>
+  diagnoseScan(): Promise<ScanDiagnostic>
   addListener(event: 'shaftSaved', listener: (photo: PicGrabPhoto) => void): Promise<PluginListenerHandle>
   addListener(event: 'watchFailed', listener: () => void): Promise<PluginListenerHandle>
 }
@@ -160,6 +164,52 @@ export function createMockPicGrabStore(sources: SourcePhoto[] = []) {
     async undoArchivePhoto({ mediaId }) {
       const row = photo(mediaId)
       row.assignedSubfolderId = row.storedUri = null
+    },
+    async diagnoseScan() {
+      const now = Date.now()
+      const recentCutoff = now - 10 * 60 * 1000
+      const sorted = [...new Map(sources.map((s) => [s.mediaId, s])).values()].sort(
+        (a, b) => b.mediaId - a.mediaId,
+      )
+      const inWindow = sorted.filter((s) => initial !== null && s.addedAtMs >= initial && s.addedAtMs <= now)
+      return {
+        checkedAtMs: now,
+        sdkInt: 35,
+        hasFullAccess: true,
+        hasPartialAccess: false,
+        initialTimeMs: initial,
+        lastScanEndMs: end,
+        ledgerCount: rows.size,
+        expectedPath: 'Pictures/ShaftImages/',
+        expectedOwner: 'ceui.pixiv',
+        queryError: null,
+        totalVisible: sorted.length,
+        recent10mCount: sorted.filter((s) => s.addedAtMs >= recentCutoff && s.addedAtMs <= now).length,
+        inWindowCount: inWindow.length,
+        pathMatchedCount: inWindow.length,
+        ownerMatchedCount: inWindow.length,
+        nameMatchedCount: inWindow.length,
+        readyMatchedCount: inWindow.length,
+        anyPathExactCount: sorted.length,
+        anyPathShaftLikeCount: sorted.length,
+        anyOwnerExactCount: sorted.length,
+        anyOwnerNullCount: 0,
+        anyNameMatchedCount: sorted.length,
+        samples: sorted.slice(0, 5).map((s) => ({
+          path: 'Pictures/ShaftImages/',
+          owner: 'ceui.pixiv',
+          nameShape: '<文本>_<数字>.png',
+          addedAtMs: s.addedAtMs,
+          dateAddedSec: Math.floor(s.addedAtMs / 1000),
+          inWindow: initial !== null && s.addedAtMs >= initial && s.addedAtMs <= now,
+          pathMatched: true,
+          ownerMatched: true,
+          nameMatched: true,
+          ready: true,
+          pending: false,
+          sizeBytes: 1024,
+        })),
+      }
     },
     async addListener(event: 'shaftSaved' | 'watchFailed', listener: (photo: PicGrabPhoto) => void) {
       if (event === 'shaftSaved') listeners.add(listener)

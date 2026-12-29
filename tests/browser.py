@@ -103,6 +103,13 @@ def exercise(page):
     expect(page.locator("nav [aria-pressed=true]")).to_have_css(
         "color", "rgb(29, 29, 31)"
     )
+    page.locator("nav button").first.click()
+    page.get_by_role("button", name="设置").click()
+    page.get_by_role("button", name="运行扫描诊断").click()
+    expect(page.locator(".diag-report")).to_contain_text("MediaStore 可见：13 张")
+    expect(page.locator(".diag-report")).to_contain_text("窗口漏斗：窗口内 13")
+    page.get_by_role("button", name="返回").click()
+    expect(page.locator(".settings")).to_have_count(0)
 
 
 if __name__ == "__main__":
