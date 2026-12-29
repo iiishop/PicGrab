@@ -88,3 +88,49 @@ test('down defers, restores or returns according to scope, each reversible', asy
   await undoBatch(store, back.succeeded)
   assert.equal((await store.listDirectoryPhotos(scope)).photos.length, 6)
 })
+
+test('native sort uses one ordered call, keeps partial receipts and never replays unknown writes', async () => {
+  const { store, photos } = await fixture()
+  const folder = { id: 9, parentId: 7 }
+  const selected = photos.slice(0, 3)
+  const calls = []
+  store.sortPhotos = async options => {
+    calls.push(options)
+    return { results: options.entryIds.map((entryId, i) => i === 1
+      ? { entryId, error: { code: 'PERMISSION', message: 'denied' } }
+      : { entryId, move: { entryId, toDirectoryId: 9 } }) }
+  }
+  const result = await commitBatch(store, [...selected, selected[0]], { folder }, root)
+  assert.deepEqual(calls, [{ entryIds: ids(selected), targetDirectoryId: 9, viaDirectoryId: 7 }])
+  assert.deepEqual(result.succeeded.map(r => [r.move.entryId, r.viaDirectoryId]), [[selected[0].entryId, 7], [selected[2].entryId, 7]])
+  assert.equal(result.failed[0].photo, selected[1])
+  assert.equal(result.failed[0].error.code, 'PERMISSION')
+  store.sortPhotos = async () => { throw new Error('bridge') }
+  const unknown = await commitBatch(store, selected, { folder }, root)
+  assert.deepEqual(unknown.failed.map(r => r.error.message), ['bridge', 'bridge', 'bridge'])
+})
+
+test('native sort bounds each group and rejects mismatched receipts before accepting any in it', async () => {
+  const { store, photos } = await fixture()
+  const selected = Array.from({ length: 17 }, (_, i) => ({ ...photos[0], entryId: i + 1 }))
+  const sizes = []
+  store.sortPhotos = async ({ entryIds }) => {
+    sizes.push(entryIds.length)
+    return { results: entryIds.map(entryId => ({ entryId, move: { entryId, toDirectoryId: 9 } })).reverse() }
+  }
+  const result = await commitBatch(store, selected, { folder: { id: 9, parentId: null } }, root)
+  assert.deepEqual(sizes, [16, 1])
+  assert.deepEqual(result.failed.map(f => f.photo.entryId), ids(selected.slice(0, 16)))
+  assert.deepEqual(result.succeeded.map(r => r.move.entryId), [17])
+})
+
+test('a malformed row cannot leave the same entry both committed and failed', async () => {
+  const { store, photos } = await fixture()
+  store.sortPhotos = async () => ({ results: [
+    { entryId: photos[0].entryId, move: { entryId: photos[0].entryId, toDirectoryId: 9 } },
+    { entryId: photos[1].entryId, error: null },
+  ] })
+  const result = await commitBatch(store, photos.slice(0, 2), { folder: { id: 9, parentId: null } }, root)
+  assert.equal(result.succeeded.length, 0)
+  assert.equal(result.failed.length, 2)
+})
