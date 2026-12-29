@@ -262,6 +262,7 @@ export function Sorter({ press, theme, folders, close, create, commit, covered }
       window.removeEventListener('keydown', back)
     }
   }, [layout, covered, list, reduced])
+  const selection = mode === 'drag' && !writing ? hover : undefined
   const prompt = slow
     ? hover?.folder
       ? '正在归档…'
@@ -290,6 +291,20 @@ export function Sorter({ press, theme, folders, close, create, commit, covered }
       >
         {layout && !list && (
           <>
+            <div className="selection-light" data-active={!!selection} aria-hidden="true">
+              <div
+                className="glow"
+                style={{ transform: selection && !reduced ? `translateX(${(selection.x - layout.x) * 0.8}px)` : undefined }}
+              />
+              {selection && (
+                <div className="destination">
+                  <span>{theme.name}</span>
+                  <strong>
+                    {selection.folder?.name ?? (selection.more ? '查看更多文件夹' : '从此主题隐藏 · 原图保留')}
+                  </strong>
+                </div>
+              )}
+            </div>
             <header>
               <strong aria-live="polite">{prompt}</strong>
               {!writing && (
@@ -342,7 +357,7 @@ export function Sorter({ press, theme, folders, close, create, commit, covered }
               )
             })}
             {!writing && (
-              <button className="cancel" onClick={() => cancel()}>
+              <button className="cancel" hidden={!!selection} onClick={() => cancel()}>
                 取消
               </button>
             )}

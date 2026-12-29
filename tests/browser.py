@@ -77,6 +77,8 @@ def exercise(page):
     page.get_by_text("有 1 张新图").click()
     expect(page.locator("figure")).to_have_count(13)
     session = page.context.new_cdp_session(page)
+    page.emulate_media(reduced_motion="reduce")
+
     def touch(kind, x=None, y=None):
         points = [] if x is None else [{"x": x, "y": y}]
         session.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": points})
@@ -88,7 +90,12 @@ def exercise(page):
     touch("touchMove", 60, 250)
     touch("touchMove", 154, 324)
     expect(page.locator(".drop.hit")).to_be_visible()
+    curtain = page.locator(".selection-light")
+    expect(curtain).to_have_css("transform", "none")
+    expect(curtain).to_have_css("transition-duration", "0s")
+    expect(curtain).to_contain_text("原图保留")
     touch("touchCancel")
+    expect(curtain).to_have_count(0)
     expect(page.locator(".sort")).to_have_count(0)
     assert page.evaluate("calls") == 0
 
@@ -134,8 +141,19 @@ def exercise(page):
         return [m.m42, m.a]
     })""")
     assert top[0] < bottom[0] < 0 and top[1] > bottom[1] == 1
+    expect(curtain).to_have_css("opacity", "1")
+    expect(curtain).to_contain_text("Spring")
+    expect(curtain).to_contain_text("Sky")
+    expect(curtain).to_have_css("pointer-events", "none")
+    touch("touchMove", 154, 475)
+    expect(curtain).to_contain_text("原图保留")
+    expect(curtain).not_to_contain_text("Sky")
+    touch("touchMove", 154, 344)
+    expect(curtain).to_contain_text("Sky")
     touch("touchMove", 154, 400)
     expect(page.locator(".drop.hit")).to_have_count(0)
+    expect(curtain).to_have_css("opacity", "0")
+    expect(page.locator(".cancel")).to_be_visible()
     touch("touchEnd")
     expect(page.locator(".sort")).to_have_count(0)
     expect(page.locator("figure")).to_have_count(13)
