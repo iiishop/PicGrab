@@ -37,6 +37,7 @@
 
     <!-- Permissions -->
     <queries>
+        <package android:name="com.tailscale.ipn" />
         <package android:name="ceui.pixiv" />
         <package android:name="ceui.lisa.pixiv" />
         <package android:name="ceui.pixiv.pshaft" />

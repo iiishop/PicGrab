@@ -24,6 +24,12 @@ npm run android
 - 监听时查询系统图库中 `Pictures/` 根目录、`Pictures/ShaftImages*` 与 `DCIM/ShaftImages*` 下的元数据。来源放行空值（Android 14+ / 国产 ROM 隐藏第三方包名时）、`ceui.pixiv*`、`ceui.lisa.pixiv` 与 `com.vivo.xspace`，排除无关来源；`Pictures/` 根目录要求匹配 7–11 位 Pixiv 作品 ID 命名（排除 `IMG_`、`Screenshot_`、`mmexport` 等非作品图），尚未发布或大小为零的图片不会触发。
 - `src/useLibrary.ts` 在启动前订阅 `shaftSaved` 和 `watchFailed`，按媒体 ID 去重，以 Android SQLite 账本为准。图片通过 Capacitor 在本机读取，不上传。
 
+## 传输
+
+底栏「传输」集中显示电脑设置、Tailscale 入口和传输进度。Android 上可在本机保存、修改或移除电脑的 Tailscale IPv4 地址，点右上角打开 Tailscale。地址不随应用备份。浏览器预览只在内存中保留设置。
+
+当前版本不连接电脑、不生成上传任务。保存地址后仍显示未连接，本地归档不会计入已存电脑。
+
 ## 开发
 
 - 运行 `node --test tests/*.mjs` 检查去重和分列。界面采用 [StyleKit Apple 风格](https://www.stylekit.top/api/design/apple-style/design.md?locale=zh)，常规过渡 500 ms。系统减弱动态时保留文字提示与短淡换。
