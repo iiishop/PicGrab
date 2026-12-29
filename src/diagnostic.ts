@@ -1,9 +1,32 @@
-export type ScanDiagnosticSample = {
+export type ScanDiagnosticVolume = {
+  name: string
+  imageCount: number
+}
+
+export type ScanDiagnosticGroup = {
   path: string
   owner: string
+  count: number
+  latestAddedAtMs: number
+  sampleShape: string
+}
+
+export type ScanDiagnosticSample = {
+  mediaId: number
+  uri: string
+  path: string
+  bucket?: string
+  volume?: string
+  dataPath?: string
+  owner: string
   nameShape: string
+  mimeType?: string
+  width?: number
+  height?: number
   addedAtMs: number
   dateAddedSec: number
+  dateModifiedSec?: number
+  dateTakenMs?: number
   inWindow: boolean
   pathMatched: boolean
   ownerMatched: boolean
@@ -11,6 +34,8 @@ export type ScanDiagnosticSample = {
   ready: boolean
   pending: boolean
   sizeBytes: number
+  extraColumns?: Record<string, string | number>
+  exif?: Record<string, string>
 }
 
 export type ScanDiagnostic = {
@@ -36,14 +61,30 @@ export type ScanDiagnostic = {
   anyOwnerExactCount: number
   anyOwnerNullCount: number
   anyNameMatchedCount: number
+  volumes?: ScanDiagnosticVolume[]
+  shaftPathGroups?: ScanDiagnosticGroup[]
   samples: ScanDiagnosticSample[]
 }
 
-function formatStamp(ms: number | null) {
-  if (ms === null || !Number.isFinite(ms) || ms <= 0) return '—'
+function formatStamp(ms: number | null | undefined) {
+  if (ms == null || !Number.isFinite(ms) || ms <= 0) return '—'
   const date = new Date(ms)
   if (!Number.isFinite(date.getTime())) return String(ms)
   return new Date(ms - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16).replace('T', ' ')
+}
+
+function formatSize(bytes: number) {
+  if (!Number.isFinite(bytes) || bytes < 0) return '—'
+  if (bytes >= 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(2) + ' MB'
+  if (bytes >= 1024) return Math.round(bytes / 1024) + ' KB'
+  return bytes + ' B'
+}
+
+function formatPairs(map?: Record<string, string | number>) {
+  if (!map) return ''
+  const entries = Object.entries(map)
+  if (!entries.length) return ''
+  return entries.map(([k, v]) => k + '=' + v).join(', ')
 }
 
 export function summarizeScanDiagnostic(report: ScanDiagnostic): string {
@@ -107,22 +148,69 @@ export function formatScanDiagnostic(report: ScanDiagnostic): string {
       '｜命名命中 ' +
       report.anyNameMatchedCount,
   ]
+  if (report.volumes?.length) {
+    lines.push(
+      '存储卷：' + report.volumes.map((v) => v.name + '(' + v.imageCount + '张)').join('，'),
+    )
+  }
   if (report.queryError) lines.push('查询异常：' + report.queryError)
+  if (report.shaftPathGroups?.length) {
+    lines.push('疑似 Shaft/Pixiv 目录明细（前 ' + report.shaftPathGroups.length + ' 组）：')
+    report.shaftPathGroups.forEach((g, i) => {
+      lines.push(
+        '  ' +
+          (i + 1) +
+          '. 目录=' +
+          g.path +
+          '｜来源=' +
+          g.owner +
+          '｜数量=' +
+          g.count +
+          '｜最新=' +
+          formatStamp(g.latestAddedAtMs) +
+          '｜样本形态=' +
+          g.sampleShape,
+      )
+    })
+  }
   if (report.samples.length) {
-    lines.push('最近 ' + report.samples.length + ' 条（按媒体ID降序，不含标题与图片）：')
+    lines.push('最近 ' + report.samples.length + ' 条完整元信息（按媒体ID降序，不含标题与图片）：')
     report.samples.forEach((s, index) => {
       const mark = (ok: boolean) => (ok ? '✓' : '✗')
       lines.push(
         index +
           1 +
-          '. 目录=' +
+          '. [ID:' +
+          s.mediaId +
+          '] 目录=' +
           s.path +
+          '｜相册名=' +
+          (s.bucket ?? '—') +
+          '｜卷=' +
+          (s.volume ?? '—') +
           '｜来源=' +
-          s.owner +
-          '｜形态=' +
+          s.owner,
+      )
+      lines.push(
+        '   形态=' +
           s.nameShape +
-          '｜时间=' +
+          '｜类型=' +
+          (s.mimeType ?? '—') +
+          '｜尺寸=' +
+          (s.width ?? 0) +
+          'x' +
+          (s.height ?? 0) +
+          '｜大小=' +
+          formatSize(s.sizeBytes),
+      )
+      if (s.dataPath) lines.push('   底层路径=' + s.dataPath)
+      lines.push(
+        '   时间：added=' +
           formatStamp(s.addedAtMs) +
+          '｜modified=' +
+          formatStamp(s.dateModifiedSec ? s.dateModifiedSec * 1000 : 0) +
+          '｜taken=' +
+          formatStamp(s.dateTakenMs) +
           '｜命中=窗' +
           mark(s.inWindow) +
           ' 目' +
@@ -134,6 +222,10 @@ export function formatScanDiagnostic(report: ScanDiagnostic): string {
           ' 绪' +
           mark(s.ready),
       )
+      const exifText = formatPairs(s.exif)
+      if (exifText) lines.push('   EXIF：' + exifText)
+      const extraText = formatPairs(s.extraColumns)
+      if (extraText) lines.push('   扩展列：' + extraText)
     })
   }
   return lines.join('\n')
