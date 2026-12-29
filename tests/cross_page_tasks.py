@@ -990,6 +990,117 @@ def exercise_interrupted_undo_restart(page, port: int, undone_count: int, expect
     expect(page.locator(".photo")).to_have_count(6 + undone_count)
 
 
+def exercise_superseded_retry_and_selection_stability(page, port: int):
+    """Browser E2E regression for Sentinel round-3 invariants:
+    1) Superseded failed delete entry is excluded on settle/retry while untouched failed entry stays retryable.
+    2) Returning a photo mid-batch & selecting it in root stays selected when the older batch finishes (even with 650ms read lag),
+       and the symmetric undo-settle path keeps a re-archived photo selected in 甲 when older undo finishes.
+    """
+    seed_page(page, port, show_dot=False)
+    session = page.context.new_cdp_session(page)
+
+    # Part A: Delete 3 photos; #1 & #2 fail immediately, #3 pauses. Move #1 -> 甲, finish #3 ->
+    # retry button must show ONLY (1) for untouched #2, and retrying must keep #1 in 甲 with waiting=1.
+    page.evaluate("""() => {
+        let calls = 0
+        const origDelete = __store.deletePhotoEntry.bind(__store)
+        __store.deletePhotoEntry = async opts => {
+            calls++
+            if (calls === 1 || calls === 2) throw new Error('写入暂缓')
+            if (calls === 3) await new Promise(resolve => { window.__resumeDel3 = resolve })
+            return origDelete(opts)
+        }
+    }""")
+    page.get_by_text("多选", exact=True).tap()
+    for i in range(3):
+        page.locator(".photo").nth(i).tap()
+    # Drag selected 3 photos to top delete zone.
+    page.locator(".scroll").first.evaluate("e => e.scrollTop = 0")
+    page.wait_for_timeout(80)
+    box = page.locator(".photo[aria-pressed=true]").first.bounding_box()
+    cx, cy = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    session.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": cx, "y": cy}]})
+    expect(page.locator(".safe")).to_be_visible()
+    page.wait_for_timeout(320)
+    drop = page.locator(".top-zone.delete").bounding_box()
+    tx, ty = drop["x"] + drop["width"] / 2, drop["y"] + drop["height"] / 2
+    for step in range(1, 11):
+        session.send(
+            "Input.dispatchTouchEvent",
+            {"type": "touchMove", "touchPoints": [{"x": cx + (tx - cx) * step / 10, "y": cy + (ty - cy) * step / 10}]},
+        )
+    expect(page.locator(".top-zone.delete.hit")).to_be_visible()
+    session.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+
+    page.wait_for_function("!!window.__resumeDel3")
+    expect(page.locator(".photo")).to_have_count(11)
+    first_id = int(page.locator(".photo").first.get_attribute("data-entry"))
+    page.locator(".photo").first.tap()
+    page.locator(".viewer").get_by_text("分拣").tap()
+    page.locator(".safe .row").filter(has_text="甲").tap()
+    expect(page.locator("aside")).to_contain_text("#2")
+
+    page.evaluate("window.__resumeDel3()")
+    expect(page.locator(".task-activity")).to_have_count(0)
+    expect(page.locator(".retry-failed")).to_have_text("重试失败 (1)")
+    page.locator(".retry-failed").tap()
+    expect(page.locator(".task-activity")).to_have_count(0)
+    expect(page.locator(".retry-failed")).to_have_count(0)
+    after_retry = page.evaluate("""async () => ({
+        jiaIds: (await __store.listDirectoryPhotos({ directoryId: __dirs.jiaId })).photos.map(x => x.entryId),
+        waiting: (await __computer.transferStatus()).waiting,
+    })""")
+    assert after_retry == {"jiaIds": [first_id], "waiting": 1}, after_retry
+
+    # Part B: 6 photos -> 甲 stops at 1/6; return photo 1 to root, select it in root, then finish remaining 5
+    # with 650ms read latency -> selection MUST stay 1 with zero "已不可用" warning!
+    seed_page(page, port, show_dot=False)
+    page.evaluate("""() => {
+        const origSort = __store.sortPhoto.bind(__store)
+        window.__selGates = []
+        __store.sortPhoto = async opts => {
+            if (opts.targetDirectoryId === __dirs.jiaId) {
+                await new Promise(resolve => window.__selGates.push(resolve))
+            }
+            return origSort(opts)
+        }
+    }""")
+    page.get_by_text("多选", exact=True).tap()
+    for i in range(6):
+        page.locator(".photo").nth(i).tap()
+    drag_selected_to_folder(page, session, "甲")
+    page.wait_for_function("window.__selGates.length > 0")
+    page.evaluate("window.__selGates.shift()()")
+    expect(page.locator(".task-activity")).to_contain_text("1/6")
+
+    page.locator(".directory-strip button").filter(has_text="甲").tap()
+    expect(page.locator(".photo")).to_have_count(1)
+    page.locator(".photo").first.tap()
+    page.locator(".viewer").get_by_text("分拣").tap()
+    page.locator(".safe .row").filter(has_text="不属于").tap()
+    page.get_by_label("上一级", exact=True).tap()
+    expect(page.locator(".photo")).to_have_count(7)
+    page.get_by_text("多选", exact=True).tap()
+    page.locator(".photo").first.tap()
+    expect(page.locator(".photo[aria-pressed=true]")).to_have_count(1)
+
+    page.evaluate("""() => {
+        const origRead = __store.listDirectoryPhotos.bind(__store)
+        __store.listDirectoryPhotos = async opts => {
+            await new Promise(resolve => setTimeout(resolve, 650))
+            return origRead(opts)
+        }
+    }""")
+    for _ in range(5):
+        page.wait_for_function("window.__selGates.length > 0")
+        page.evaluate("window.__selGates.shift()()")
+    expect(page.locator(".task-activity")).to_have_count(0)
+    page.wait_for_timeout(900)
+    expect(page.locator(".photo")).to_have_count(7)
+    expect(page.locator(".photo[aria-pressed=true]")).to_have_count(1)
+    expect(page.locator(".news")).to_have_count(0)
+
+
 if __name__ == "__main__":
     port = 5235
     server = subprocess.Popen(
@@ -1042,6 +1153,7 @@ if __name__ == "__main__":
                 for fn in (
                     exercise_mid_batch_stay_on_source,
                     exercise_same_photo_superseded_and_returned,
+                    exercise_superseded_retry_and_selection_stability,
                     exercise_conflict_and_recovery,
                     exercise_partial_failure_and_retry,
                     exercise_background_and_restart,

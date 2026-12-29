@@ -295,13 +295,17 @@ export default function App() {
       done?.(true)
     }
     if (outcome.failed.length > 0) {
-      if (outcome.batch) {
-        if (version === selectionVersion.current && stillHere) {
-          select(new Map(outcome.failed.map(({ photo }) => [photo.entryId, photo])))
-        }
-        warn(`批次 #${outcome.batchNo}：成功 ${outcome.succeeded.length} 张，失败 ${outcome.failed.length} 张`)
-      } else {
-        warn(outcome.failed[0].message)
+      if (outcome.batch && version === selectionVersion.current && stillHere) {
+        select(new Map(outcome.failed.map(({ photo }) => [photo.entryId, photo])))
+      }
+      // When outcome.failedTask exists, latestFailed in tasks.failedTasks drives problemText live
+      // so superseding those entries via a newer operation clears the error bar automatically.
+      if (!outcome.failedTask) {
+        warn(
+          outcome.batch
+            ? `批次 #${outcome.batchNo}：成功 ${outcome.succeeded.length} 张，失败 ${outcome.failed.length} 张`
+            : outcome.failed[0].message,
+        )
       }
     }
   }
@@ -328,7 +332,7 @@ export default function App() {
       return done(false)
     }
     if (result.lockedWarning) tell(result.lockedWarning)
-    if (!tasks.failedTasks.length) warn('')
+    if (!coordinator.getSnapshot().failedTasks.length) warn('')
     sort(undefined)
     select(undefined)
   }

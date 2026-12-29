@@ -140,9 +140,14 @@ export function useLibrary(hold: boolean, reading: boolean, reducedMotion = fals
       callbacks: {
         onCommitEntry: (task, receipt) => {
           const current = scopeRef.current
-          // Immediately prune succeeded departure from rawState so staying on the source page
-          // never resurrects already-committed items while remaining items are still in flight.
-          if (task.leavesSource && sameScope(task.sourceScope, current)) {
+          // Immediately prune succeeded departure from rawState only while this task still owns
+          // the entry so staying on the source page never resurrects committed items or drops
+          // an entry already returned/mutated by a newer operation.
+          if (
+            task.leavesSource &&
+            sameScope(task.sourceScope, current) &&
+            coordinatorRef.current!.isEntryOwnedBy(receipt.photo.entryId, task.opSeq)
+          ) {
             const removedId = receipt.photo.entryId
             setRaw((old) => old && { ...old, photos: old.photos.filter((p) => p.entryId !== removedId) })
           }
@@ -156,23 +161,23 @@ export function useLibrary(hold: boolean, reading: boolean, reducedMotion = fals
           }
         },
         onCommitSettled: (outcome) => {
-          // Synchronously drop confirmed departures from rawState before the async read completes
-          // so committed photos never flash back for a frame.
+          // Synchronously drop ONLY still-owned confirmed departures before the async read completes
+          // so superseded/returned entries are never briefly stripped (which would clear user selection).
           if (
             outcome.leavesSource &&
-            outcome.succeeded.length > 0 &&
+            outcome.ownedSucceeded.length > 0 &&
             sameScope(outcome.sourceScope, scopeRef.current)
           ) {
-            const removedIds = new Set(outcome.succeeded.map((r) => r.photo.entryId))
+            const removedIds = new Set(outcome.ownedSucceeded.map((r) => r.photo.entryId))
             setRaw((old) => old && { ...old, photos: old.photos.filter((p) => !removedIds.has(p.entryId)) })
           }
           if (!navPending.current) readSeq.current++
           void reconcileCurrentScope()
         },
-        onUndoEntry: (_task, receipt) => {
+        onUndoEntry: (task, receipt) => {
           const current = scopeRef.current
           const departedId = receiptDepartsScope(receipt, current)
-          if (departedId != null) {
+          if (departedId != null && coordinatorRef.current!.isEntryOwnedBy(departedId, task.opSeq)) {
             setRaw((old) => old && { ...old, photos: old.photos.filter((p) => p.entryId !== departedId) })
           }
           const restoreDest = receiptRestoreDestination(receipt)
@@ -183,10 +188,10 @@ export function useLibrary(hold: boolean, reading: boolean, reducedMotion = fals
           }
         },
         onUndoSettled: (outcome) => {
-          if (outcome.succeeded.length > 0) {
+          if (outcome.ownedSucceeded.length > 0) {
             const current = scopeRef.current
             const departedIds = new Set<number>()
-            for (const r of outcome.succeeded) {
+            for (const r of outcome.ownedSucceeded) {
               const id = receiptDepartsScope(r, current)
               if (id != null) departedIds.add(id)
             }

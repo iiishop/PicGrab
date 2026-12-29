@@ -976,3 +976,261 @@ test('sortPhotos batch bridge integrates with TaskCoordinator hooks, out-of-orde
   assert.equal((await store.listDirectoryPhotos({ directoryId: jia.id })).photos.length, 0)
   assert.equal((await store.listDirectoryPhotos({ directoryId: yiSub.id })).photos.length, 1)
 })
+
+test('superseded failed entries are excluded on batch settle and retry while untouched failures stay retryable', async (t) => {
+  const { store, directories, dir, rootPhotos, transfers, TaskCoordinator } = await setupFixture(t)
+  const jia = dir('甲')
+  const coord = new TaskCoordinator({ store, storage: null })
+  const batch3 = rootPhotos.slice(0, 3)
+
+  // Batch #1 deletes [p0, p1, p2]: p0 & p1 fail immediately, p2 pauses.
+  const origDelete = store.deletePhotoEntry.bind(store)
+  const p2Gate = deferredPromise()
+  let deleteAttempt = 0
+  store.deletePhotoEntry = async (opts) => {
+    deleteAttempt++
+    if (opts.entryId === batch3[0].entryId && deleteAttempt === 1) throw new Error('写入暂缓')
+    if (opts.entryId === batch3[1].entryId && deleteAttempt === 2) throw new Error('写入暂缓')
+    if (opts.entryId === batch3[2].entryId) await p2Gate.promise
+    return origDelete(opts)
+  }
+
+  const sub1 = coord.submitCommit({
+    photos: batch3,
+    choice: { action: 'delete' },
+    sourceScope: root,
+    sourcePath: '根目录',
+    directories,
+    batch: true,
+  })
+  while (deleteAttempt < 3) await new Promise((r) => setTimeout(r, 5))
+
+  // User archives p0 -> 甲 while batch #1 is still in flight on p2.
+  await coord.submitCommit({
+    photos: [batch3[0]],
+    choice: { folder: jia },
+    sourceScope: root,
+    sourcePath: '根目录',
+    directories,
+    batch: false,
+  }).promise
+  assert.equal(transfers.has(batch3[0].entryId), true)
+
+  // Now p2 finishes: batch #1 MUST exclude superseded p0 and retain ONLY untouched p1!
+  p2Gate.resolve()
+  const outcome1 = await sub1.promise
+  assert.deepEqual(
+    outcome1.failed.map((f) => f.photo.entryId),
+    [batch3[1].entryId],
+  )
+  assert.equal(coord.getSnapshot().failedTasks.length, 1)
+  assert.deepEqual(
+    coord.getSnapshot().failedTasks[0].failed.map((f) => f.photo.entryId),
+    [batch3[1].entryId],
+  )
+
+  // Retrying failed task #1 retries ONLY p1; p0 stays archived in 甲 with its transfer intact.
+  const retryRes = coord.retryFailedTask(coord.getSnapshot().failedTasks[0].id, directories)
+  assert.equal(retryRes.accepted, true)
+  await retryRes.promise
+  assert.deepEqual(
+    (await store.listDirectoryPhotos({ directoryId: jia.id })).photos.map((p) => p.entryId),
+    [batch3[0].entryId],
+  )
+  assert.equal(transfers.has(batch3[0].entryId), true)
+  assert.equal(
+    (await store.listDirectoryPhotos({ directoryId: null })).photos.some((p) => p.entryId === batch3[1].entryId),
+    false,
+  )
+
+  // Also verify an in-flight newer mutating task supersedes an older failed entry even before committing.
+  const pair = rootPhotos.slice(4, 6)
+  const pauseDelete = deferredPromise()
+  const pauseSort = deferredPromise()
+  let pairCall = 0
+  store.deletePhotoEntry = async (opts) => {
+    pairCall++
+    if (pairCall === 1) throw new Error('写入暂缓')
+    await pauseDelete.promise
+    return origDelete(opts)
+  }
+  const origSort = store.sortPhoto.bind(store)
+  store.sortPhoto = async (opts) => {
+    if (opts.entryId === pair[0].entryId) await pauseSort.promise
+    return origSort(opts)
+  }
+  const oldDel = coord.submitCommit({
+    photos: pair,
+    choice: { action: 'delete' },
+    sourceScope: root,
+    sourcePath: '根目录',
+    directories,
+    batch: true,
+  })
+  while (pairCall < 2) await new Promise((r) => setTimeout(r, 5))
+  const inFlightSort = coord.submitCommit({
+    photos: [pair[0]],
+    choice: { folder: jia },
+    sourceScope: root,
+    sourcePath: '根目录',
+    directories,
+    batch: false,
+  })
+  pauseDelete.resolve()
+  const oldOutcome = await oldDel.promise
+  assert.equal(oldOutcome.failed.length, 0)
+  assert.equal(oldOutcome.failedTask, undefined)
+  assert.equal(coord.getSnapshot().failedTasks.length, 0)
+  pauseSort.resolve()
+  await inFlightSort.promise
+})
+
+test('commit and undo settle outcomes report only still-owned entries and drop superseded undo failures', async (t) => {
+  const { store, directories, dir, rootPhotos, TaskCoordinator } = await setupFixture(t)
+  const jia = dir('甲')
+  const jiaSub = dir('甲/头像')
+  const coord = new TaskCoordinator({ store, storage: null })
+  const batch6 = rootPhotos.slice(0, 6)
+
+  // 1) Commit settle: return batch6[0] to root mid-batch -> outcome.ownedSucceeded must exclude batch6[0].
+  const origSort = store.sortPhoto.bind(store)
+  const sortGates = new Map()
+  store.sortPhoto = async (opts) => {
+    if (opts.targetDirectoryId === jia.id) {
+      const g = deferredPromise()
+      sortGates.set(opts.entryId, g)
+      await g.promise
+    }
+    return origSort(opts)
+  }
+  const commitSub = coord.submitCommit({
+    photos: batch6,
+    choice: { folder: jia },
+    sourceScope: root,
+    sourcePath: '根目录',
+    directories,
+    batch: true,
+  })
+  while (!sortGates.has(batch6[0].entryId)) await Promise.resolve()
+  sortGates.get(batch6[0].entryId).resolve()
+  await new Promise((r) => setTimeout(r, 10))
+
+  // Return batch6[0] from 甲 -> 根目录.
+  await coord.submitCommit({
+    photos: [batch6[0]],
+    choice: {},
+    sourceScope: { directoryId: jia.id, deferred: false },
+    sourcePath: '甲',
+    directories,
+    batch: false,
+  }).promise
+
+  for (const photo of batch6.slice(1)) {
+    while (!sortGates.has(photo.entryId)) await Promise.resolve()
+    sortGates.get(photo.entryId).resolve()
+    await new Promise((r) => setTimeout(r, 5))
+  }
+  const commitOutcome = await commitSub.promise
+  assert.equal(commitOutcome.succeeded.length, 6)
+  assert.equal(commitOutcome.ownedSucceeded.length, 5)
+  assert.equal(
+    commitOutcome.ownedSucceeded.some((r) => r.photo.entryId === batch6[0].entryId),
+    false,
+  )
+
+  // 2) Undo settle: during undo of the 5 items, item 0 succeeds then gets re-archived to 甲;
+  // item 1 fails undo then gets moved to 甲/头像 -> ownedSucceeded must exclude item 0 AND
+  // remaining failed receipt must exclude superseded item 1!
+  store.sortPhoto = origSort
+  const receipt = coord.getSnapshot().receipts.find((r) => r.batchNo === 1)
+  assert.ok(receipt)
+  const origUndo = store.undoMove.bind(store)
+  const undoGates = new Map()
+  let undoSeq = 0
+  store.undoMove = async (opts) => {
+    undoSeq++
+    if (undoSeq === 1) return origUndo(opts) // batch6[1] undone immediately
+    if (undoSeq === 2) throw new Error('暂不可撤销') // batch6[2] fails undo immediately
+    const g = deferredPromise()
+    undoGates.set(opts.entryId, g)
+    await g.promise
+    return origUndo(opts)
+  }
+  const undoSub = coord.submitUndo(receipt.id)
+  while (!undoGates.has(batch6[3].entryId)) await new Promise((r) => setTimeout(r, 5))
+
+  // Re-sort undone batch6[1] back into 甲, and move undo-failed batch6[2] into 甲/头像.
+  await coord.submitCommit({
+    photos: [batch6[1]],
+    choice: { folder: jia },
+    sourceScope: root,
+    sourcePath: '根目录',
+    directories,
+    batch: false,
+  }).promise
+  await coord.submitCommit({
+    photos: [batch6[2]],
+    choice: { folder: jiaSub },
+    sourceScope: { directoryId: jia.id, deferred: false },
+    sourcePath: '甲',
+    directories,
+    batch: false,
+  }).promise
+
+  for (const photo of batch6.slice(3)) {
+    while (!undoGates.has(photo.entryId)) await Promise.resolve()
+    undoGates.get(photo.entryId).resolve()
+    await new Promise((r) => setTimeout(r, 5))
+  }
+  const undoOutcome = await undoSub.promise
+  assert.equal(undoOutcome.ownedSucceeded.some((r) => r.photo.entryId === batch6[1].entryId), false)
+  assert.equal(undoOutcome.ownedSucceeded.length, 3)
+  assert.equal(undoOutcome.failed.length, 0)
+  assert.equal(
+    coord.getSnapshot().receipts.some((r) => r.message.includes('未撤销')),
+    false,
+  )
+})
+
+test('hydrated interrupted journal survives concurrent new task while startup read is pending and coalesces duplicate reconciles', async (t) => {
+  const { store, directories, dir, rootPhotos, TaskCoordinator } = await setupFixture(t)
+  const storage = memoryStorage()
+  const submit = (c, idx) =>
+    c.submitCommit({
+      photos: [rootPhotos[idx]],
+      choice: { folder: dir('甲') },
+      sourceScope: root,
+      sourcePath: '根目录',
+      directories,
+      batch: false,
+    })
+
+  // Interrupt #1.
+  store.sortPhoto = () => new Promise(() => {})
+  submit(new TaskCoordinator({ store, storage }), 0)
+
+  // Restart with hung startup read, submit #2 before read settles, then simulate second crash.
+  const fresh = new TaskCoordinator({ store, storage })
+  const origRead = store.listDirectoryPhotos.bind(store)
+  const readGate = deferredPromise()
+  store.listDirectoryPhotos = async (opts) => {
+    await readGate.promise
+    return origRead(opts)
+  }
+  const r1 = fresh.reconcileInterrupted()
+  const r2 = fresh.reconcileInterrupted()
+  assert.equal(r1, r2)
+  assert.equal(submit(fresh, 1).accepted, true)
+
+  // Second restart sees BOTH #1 and #2 persisted cleanly without overwriting #1.
+  store.listDirectoryPhotos = origRead
+  const third = new TaskCoordinator({ store, storage })
+  const recovered = await third.reconcileInterrupted()
+  assert.deepEqual(
+    recovered.map((x) => x.batchNo).sort((a, b) => a - b),
+    [1, 2],
+  )
+  // Clean up hung promise from `fresh`.
+  readGate.resolve()
+  await r1
+})

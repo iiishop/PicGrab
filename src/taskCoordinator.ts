@@ -58,6 +58,7 @@ export type CompletedReceipt = {
 
 export type FailedTask = {
   id: number
+  opSeq: number
   batchNo: number
   kind: Exclude<TaskKind, 'undo'>
   title: string
@@ -157,11 +158,13 @@ type PersistedTaskRecord = {
 
 export type CommitTaskOutcome = {
   taskId: number
+  opSeq: number
   batchNo: number
   sourceScope: Scope
   leavesSource: boolean
   batch: boolean
   succeeded: BatchReceipt[]
+  ownedSucceeded: BatchReceipt[]
   failed: { photo: PicGrabPhoto; error: unknown; message: string }[]
   receipt?: CompletedReceipt
   failedTask?: FailedTask
@@ -170,10 +173,12 @@ export type CommitTaskOutcome = {
 
 export type UndoTaskOutcome = {
   taskId: number
+  opSeq: number
   batchNo: number
   receiptId: number
   scroll?: CompletedReceipt['scroll']
   succeeded: BatchReceipt[]
+  ownedSucceeded: BatchReceipt[]
   failed: { photo: PicGrabPhoto; receipt: BatchReceipt; error: unknown }[]
   permissionError?: unknown
 }
@@ -495,11 +500,14 @@ export class TaskCoordinator {
   private nextBatchNo = 0
   private nextOpSeq = 0
   private entryLatestOp = new Map<number, number>()
+  private entryLatestMutationSubmitOp = new Map<number, number>()
   private activeTasks: ActiveTask[] = []
   private receipts: CompletedReceipt[] = []
   private failedTasks: FailedTask[] = []
   private recoveries: InterruptedRecovery[] = []
   private unresolvedJournal: PersistedTaskRecord[] = []
+  private reconciledJournalKeys = new Set<string>()
+  private reconcilePromise: Promise<InterruptedRecovery[]> | null = null
   private listeners = new Set<() => void>()
   private cachedSnapshot: TaskSnapshot | null = null
 
@@ -515,6 +523,7 @@ export class TaskCoordinator {
     this.now = options.now ?? (() => Date.now())
     this.ttlMs = options.ttlMs ?? 3500
     this.callbacks = options.callbacks ?? {}
+    this.hydrateJournalFromStorage()
   }
 
   setTtlMs(ms: number) {
@@ -676,6 +685,17 @@ export class TaskCoordinator {
     return undefined
   }
 
+  isEntryOwnedBy(entryId: number, opSeq: number): boolean {
+    return (this.entryLatestOp.get(entryId) ?? 0) === opSeq
+  }
+
+  private isEntrySuperseded(entryId: number, opSeq: number): boolean {
+    return (
+      (this.entryLatestOp.get(entryId) ?? 0) > opSeq ||
+      (this.entryLatestMutationSubmitOp.get(entryId) ?? 0) > opSeq
+    )
+  }
+
   private recordEntryMutation(entryId: number, opSeq: number) {
     const prev = this.entryLatestOp.get(entryId) ?? 0
     if (opSeq > prev) this.entryLatestOp.set(entryId, opSeq)
@@ -703,6 +723,8 @@ export class TaskCoordinator {
       }
     }
     if (changed) this.receipts = updated
+    // Also prune superseded entries from older failed tasks so stale retries never touch newer mutations.
+    this.pruneFailedEntries(new Set([entryId]), opSeq)
   }
 
   projectPhotos(rawPhotos: readonly PicGrabPhoto[], scope: Scope): PicGrabPhoto[] {
@@ -743,6 +765,41 @@ export class TaskCoordinator {
     return rawPhotos.filter((p) => !hiddenIds.has(p.entryId))
   }
 
+  private ensureJournalKey(rec: PersistedTaskRecord): string {
+    return rec.journalKey || `legacy:${rec.id}:${rec.batchNo}:${rec.startedAtMs}`
+  }
+
+  private hydrateJournalFromStorage(): 'ok' | 'invalid' | 'empty' | 'error' {
+    if (!this.storage) return 'empty'
+    let raw: string | null = null
+    try {
+      raw = this.storage.getItem(STORAGE_KEY)
+    } catch {
+      return 'error'
+    }
+    if (!raw) return 'empty'
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      return 'invalid'
+    }
+    if (!Array.isArray(parsed)) return 'invalid'
+
+    const activeKeys = new Set(this.activeTasks.map((t) => t.journalKey))
+    const existingKeys = new Set(this.unresolvedJournal.map((r) => this.ensureJournalKey(r)))
+    for (const rec of parsed as PersistedTaskRecord[]) {
+      if (!rec || !Array.isArray(rec.entryIds) || !rec.entryIds.length) continue
+      const key = this.ensureJournalKey(rec)
+      if (rec.id > this.nextId) this.nextId = rec.id
+      if (rec.batchNo > this.nextBatchNo) this.nextBatchNo = rec.batchNo
+      if (activeKeys.has(key) || this.reconciledJournalKeys.has(key) || existingKeys.has(key)) continue
+      existingKeys.add(key)
+      this.unresolvedJournal.push({ ...rec, journalKey: key })
+    }
+    return 'ok'
+  }
+
   hasUnresolvedJournal() {
     return this.unresolvedJournal.length > 0
   }
@@ -771,7 +828,9 @@ export class TaskCoordinator {
           .map((e) => (task.kind === 'undo' && e.receipt?.kind === 'copy' ? e.receipt.createdEntryId : e.photo.entryId)),
         startedAtMs: task.startedAtMs,
       }))
-      const combined = [...this.unresolvedJournal, ...activeRecords]
+      const activeKeys = new Set(activeRecords.map((r) => r.journalKey))
+      const unresolved = this.unresolvedJournal.filter((r) => !activeKeys.has(this.ensureJournalKey(r)))
+      const combined = [...unresolved, ...activeRecords]
       if (!combined.length) {
         this.storage.removeItem(STORAGE_KEY)
         return
@@ -782,34 +841,29 @@ export class TaskCoordinator {
     }
   }
 
-  async reconcileInterrupted(): Promise<InterruptedRecovery[]> {
+  reconcileInterrupted(): Promise<InterruptedRecovery[]> {
+    if (this.reconcilePromise) return this.reconcilePromise
+    this.reconcilePromise = this.runReconcileInterrupted().finally(() => {
+      this.reconcilePromise = null
+    })
+    return this.reconcilePromise
+  }
+
+  private async runReconcileInterrupted(): Promise<InterruptedRecovery[]> {
     if (!this.storage) return []
-    let raw: string | null = null
-    try {
-      raw = this.storage.getItem(STORAGE_KEY)
-    } catch {
+    const status = this.hydrateJournalFromStorage()
+    if (status === 'error') return []
+    if (status === 'invalid') {
+      if (!this.unresolvedJournal.length) this.persistJournal()
       return []
     }
-    if (!raw) {
-      this.unresolvedJournal = []
-      return []
-    }
-    let records: PersistedTaskRecord[]
-    try {
-      const parsed = JSON.parse(raw)
-      if (!Array.isArray(parsed)) {
-        this.unresolvedJournal = []
-        this.persistJournal()
-        return []
-      }
-      records = parsed
-    } catch {
-      this.unresolvedJournal = []
-      this.persistJournal()
+    if (!this.unresolvedJournal.length) {
       return []
     }
 
-    // Match live in-process tasks strictly by unique cross-restart journalKey (never reusable numeric id).
+    // Snapshot records to verify while keeping them in `this.unresolvedJournal` throughout all
+    // async reads so any concurrent `submitCommit` -> `persistJournal` never overwrites them.
+    const records = [...this.unresolvedJournal]
     const activeKeys = new Set(this.activeTasks.map((t) => t.journalKey))
     const scopeCache = new Map<string, Set<number>>()
     const readScopeIds = async (scope: Scope): Promise<Set<number>> => {
@@ -833,12 +887,16 @@ export class TaskCoordinator {
     }
 
     const found: InterruptedRecovery[] = []
-    const nextUnresolved: PersistedTaskRecord[] = []
+    const resolvedKeys = new Set<string>()
 
     for (const rec of records) {
       if (!rec) continue
-      if (rec.journalKey && activeKeys.has(rec.journalKey)) continue
-      if (!Array.isArray(rec.entryIds) || !rec.entryIds.length) continue
+      const recKey = this.ensureJournalKey(rec)
+      if (activeKeys.has(recKey)) continue
+      if (!Array.isArray(rec.entryIds) || !rec.entryIds.length) {
+        resolvedKeys.add(recKey)
+        continue
+      }
       // Advance counters above any persisted record even if DB verification fails below.
       if (rec.id > this.nextId) this.nextId = rec.id
       if (rec.batchNo > this.nextBatchNo) this.nextBatchNo = rec.batchNo
@@ -901,7 +959,10 @@ export class TaskCoordinator {
             confirmedCount = [...idSet].filter((id) => restoreIds.has(id)).length
             remainingCount = Math.max(0, idSet.size - confirmedCount)
           }
-          if (confirmedCount === 0 && remainingCount === 0) continue
+          if (confirmedCount === 0 && remainingCount === 0) {
+            resolvedKeys.add(recKey)
+            continue
+          }
           const originPath = rec.undoOriginPath || '目标目录'
           const restorePath = rec.sourcePath || '原目录'
           summary =
@@ -913,14 +974,20 @@ export class TaskCoordinator {
         } else if (rec.kind === 'copy') {
           const srcIds = await readScopeIds(rec.sourceScope)
           const present = [...idSet].filter((id) => srcIds.has(id)).length
-          if (present === 0) continue
+          if (present === 0) {
+            resolvedKeys.add(recKey)
+            continue
+          }
           confirmedCount = Math.min(rec.completedEntryIds?.length ?? 0, idSet.size)
           remainingCount = Math.max(0, idSet.size - confirmedCount)
         } else if (rec.kind === 'delete') {
           const srcIds = await readScopeIds(rec.sourceScope)
           remainingCount = [...idSet].filter((id) => srcIds.has(id)).length
           confirmedCount = Math.max(0, idSet.size - remainingCount)
-          if (remainingCount === 0 && (rec.completedEntryIds?.length ?? 0) === 0) continue
+          if (remainingCount === 0 && (rec.completedEntryIds?.length ?? 0) === 0) {
+            resolvedKeys.add(recKey)
+            continue
+          }
         } else {
           // sort / return / defer / restore
           const srcIds = await readScopeIds(rec.sourceScope)
@@ -930,13 +997,16 @@ export class TaskCoordinator {
           })
           confirmedCount = [...idSet].filter((id) => dstIds.has(id) && !srcIds.has(id)).length
           remainingCount = [...idSet].filter((id) => srcIds.has(id)).length
-          if (confirmedCount === 0 && remainingCount === 0) continue
+          if (confirmedCount === 0 && remainingCount === 0) {
+            resolvedKeys.add(recKey)
+            continue
+          }
         }
       } catch {
-        // Preserve record in storage when reading the store fails so retry/resume can verify later.
-        nextUnresolved.push(rec)
+        // Preserve record in `this.unresolvedJournal` when reading the store fails so retry/resume can verify later.
         continue
       }
+      resolvedKeys.add(recKey)
       if (!summary) {
         summary =
           confirmedCount > 0 && remainingCount > 0
@@ -957,7 +1027,12 @@ export class TaskCoordinator {
       })
     }
 
-    this.unresolvedJournal = nextUnresolved
+    if (resolvedKeys.size > 0) {
+      for (const key of resolvedKeys) this.reconciledJournalKeys.add(key)
+      this.unresolvedJournal = this.unresolvedJournal.filter(
+        (r) => !resolvedKeys.has(this.ensureJournalKey(r)),
+      )
+    }
     this.persistJournal()
 
     if (found.length) {
@@ -987,10 +1062,14 @@ export class TaskCoordinator {
     }
   }
 
-  private pruneFailedEntries(entryIds: ReadonlySet<number>) {
+  private pruneFailedEntries(entryIds: ReadonlySet<number>, newerThanOpSeq?: number) {
     let changed = false
     const next: FailedTask[] = []
     for (const item of this.failedTasks) {
+      if (newerThanOpSeq != null && item.opSeq >= newerThanOpSeq) {
+        next.push(item)
+        continue
+      }
       const remaining = item.failed.filter((f) => !entryIds.has(f.photo.entryId))
       if (remaining.length !== item.failed.length) changed = true
       if (remaining.length > 0) next.push({ ...item, failed: remaining })
@@ -1041,7 +1120,29 @@ export class TaskCoordinator {
       retryOfBatchNo: options.retryOfBatchNo,
     }
 
-    this.pruneFailedEntries(new Set(runnable.map((p) => p.entryId)))
+    const runnableIds = new Set(runnable.map((p) => p.entryId))
+    if (meta.kind !== 'copy') {
+      for (const entryId of runnableIds) {
+        const prev = this.entryLatestMutationSubmitOp.get(entryId) ?? 0
+        if (opSeq > prev) this.entryLatestMutationSubmitOp.set(entryId, opSeq)
+      }
+      this.pruneFailedEntries(runnableIds, opSeq)
+    } else {
+      // A newer copy supersedes older failed copies of the same source entry, without
+      // discarding an unrelated failed move/delete of the untouched source entry.
+      let changed = false
+      const next: FailedTask[] = []
+      for (const item of this.failedTasks) {
+        if (item.kind !== 'copy' || item.opSeq >= opSeq) {
+          next.push(item)
+          continue
+        }
+        const remaining = item.failed.filter((f) => !runnableIds.has(f.photo.entryId))
+        if (remaining.length !== item.failed.length) changed = true
+        if (remaining.length > 0) next.push({ ...item, failed: remaining })
+      }
+      if (changed) this.failedTasks = next
+    }
     this.activeTasks = [...this.activeTasks, task]
     this.persistJournal()
     this.emit()
@@ -1097,16 +1198,16 @@ export class TaskCoordinator {
 
     let receipt: CompletedReceipt | undefined
     // Exclude any entry already superseded by a newer committed operation while this batch was in flight,
-    // preserving full undo capability for the remaining untouched entries in this batch.
-    const undoableSucceeded = succeeded.filter(
-      (item) => (this.entryLatestOp.get(mutatedEntryId(item)) ?? 0) === task.opSeq,
+    // preserving full undo capability and settle-pruning scope strictly for still-owned entries.
+    const ownedSucceeded = succeeded.filter((item) =>
+      this.isEntryOwnedBy(mutatedEntryId(item), task.opSeq),
     )
-    if (undoableSucceeded.length > 0) {
+    if (ownedSucceeded.length > 0) {
       const completedAtMs = this.now()
-      const useBatchLabel = options.batch || undoableSucceeded.length > 1
+      const useBatchLabel = options.batch || ownedSucceeded.length > 1
       const dirsCopy = [...options.directories]
       const message = buildReceiptMessage(
-        undoableSucceeded,
+        ownedSucceeded,
         options.choice,
         options.sourceScope,
         dirsCopy,
@@ -1122,7 +1223,7 @@ export class TaskCoordinator {
         sourcePath: options.sourcePath,
         targetPath: task.targetPath,
         summaryLabel: `#${task.batchNo}${retryPart} · ${options.sourcePath}${targetPart}`,
-        entries: undoableSucceeded,
+        entries: ownedSucceeded,
         scroll:
           options.batch && options.scrollBefore != null
             ? {
@@ -1143,15 +1244,20 @@ export class TaskCoordinator {
       this.receipts = [receipt, ...this.receipts].sort((a, b) => b.batchNo - a.batchNo)
     }
 
-    const formattedFailed = failed.map((f) => ({
-      photo: f.photo,
-      error: f.error,
-      message: errorReason(f.error),
-    }))
+    // Exclude any failed entry that has already been superseded by a newer submitted or committed
+    // mutating operation while this batch was still in flight, keeping untouched failures retryable.
+    const formattedFailed = failed
+      .filter((f) => !this.isEntrySuperseded(f.photo.entryId, task.opSeq))
+      .map((f) => ({
+        photo: f.photo,
+        error: f.error,
+        message: errorReason(f.error),
+      }))
     let failedTask: FailedTask | undefined
     if (formattedFailed.length > 0) {
       failedTask = {
         id: ++this.nextId,
+        opSeq: task.opSeq,
         batchNo: task.batchNo,
         kind: task.kind as Exclude<TaskKind, 'undo'>,
         title: task.title,
@@ -1173,11 +1279,13 @@ export class TaskCoordinator {
     const permissionError = failed.find((f) => (f.error as { code?: string })?.code === 'PERMISSION')?.error
     const outcome: CommitTaskOutcome = {
       taskId: task.id,
+      opSeq: task.opSeq,
       batchNo: task.batchNo,
       sourceScope: options.sourceScope,
       leavesSource: task.leavesSource,
       batch: options.batch,
       succeeded,
+      ownedSucceeded,
       failed: formattedFailed,
       receipt,
       failedTask,
@@ -1201,14 +1309,18 @@ export class TaskCoordinator {
       return { accepted: false, blockedReason: '没有可重试的失败条目', lockedCount: 0 }
     }
     this.failedTasks = this.failedTasks.filter((f) => f.id !== failedTaskId)
+    const validFailed = item.failed.filter((f) => !this.isEntrySuperseded(f.photo.entryId, item.opSeq))
     this.emit()
+    if (!validFailed.length) {
+      return { accepted: false, blockedReason: '相关图片已被新操作更新，无需重试', lockedCount: 0 }
+    }
     return this.submitCommit({
-      photos: item.failed.map((f) => f.photo),
+      photos: validFailed.map((f) => f.photo),
       choice: item.choice,
       sourceScope: item.sourceScope,
       sourcePath: item.sourcePath,
       directories,
-      batch: item.batch || item.failed.length > 1,
+      batch: item.batch || validFailed.length > 1,
       retryOfBatchNo: item.batchNo,
       onSettled,
     })
@@ -1270,6 +1382,13 @@ export class TaskCoordinator {
       undoOriginPath,
     }
 
+    const undoTargetIds = new Set(receipt.entries.map((entry) => mutatedEntryId(entry)))
+    for (const entryId of undoTargetIds) {
+      const prev = this.entryLatestMutationSubmitOp.get(entryId) ?? 0
+      if (opSeq > prev) this.entryLatestMutationSubmitOp.set(entryId, opSeq)
+    }
+    this.pruneFailedEntries(undoTargetIds, opSeq)
+
     this.activeTasks = [...this.activeTasks, task]
     this.persistJournal()
     this.emit()
@@ -1316,11 +1435,19 @@ export class TaskCoordinator {
     this.activeTasks = this.activeTasks.filter((t) => t.id !== task.id)
     this.persistJournal()
 
-    if (failed.length > 0) {
+    const ownedSucceeded = succeeded.filter((item) =>
+      this.isEntryOwnedBy(mutatedEntryId(item), task.opSeq),
+    )
+    const remainingFailed = failed.filter(
+      (f) => !this.isEntrySuperseded(mutatedEntryId(f.receipt), task.opSeq),
+    )
+
+    if (remainingFailed.length > 0) {
       const remainingReceipt: CompletedReceipt = {
         ...receipt,
-        entries: failed.map((f) => f.receipt),
-        message: failed.length + ' 张未撤销',
+        opSeq: task.opSeq,
+        entries: remainingFailed.map((f) => f.receipt),
+        message: remainingFailed.length + ' 张未撤销',
         end: this.now() + this.ttlMs,
       }
       this.receipts = [remainingReceipt, ...this.receipts].sort((a, b) => b.batchNo - a.batchNo)
@@ -1333,11 +1460,13 @@ export class TaskCoordinator {
     const permissionError = failed.find((f) => (f.error as { code?: string })?.code === 'PERMISSION')?.error
     const outcome: UndoTaskOutcome = {
       taskId: task.id,
+      opSeq: task.opSeq,
       batchNo: receipt.batchNo,
       receiptId: receipt.id,
       scroll: receipt.scroll,
       succeeded,
-      failed,
+      ownedSucceeded,
+      failed: remainingFailed,
       permissionError,
     }
 
@@ -1394,7 +1523,10 @@ export class TaskCoordinator {
     this.failedTasks = []
     this.recoveries = []
     this.unresolvedJournal = []
+    this.reconciledJournalKeys.clear()
+    this.reconcilePromise = null
     this.entryLatestOp.clear()
+    this.entryLatestMutationSubmitOp.clear()
     this.persistJournal()
     this.emit()
   }
