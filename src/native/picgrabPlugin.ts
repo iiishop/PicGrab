@@ -49,7 +49,7 @@ export interface PicGrabStore {
   undoArchivePhoto(options: MediaId): Promise<void>
   diagnoseScan(): Promise<ScanDiagnostic>
   addListener(event: 'shaftSaved', listener: (photo: PicGrabPhoto) => void): Promise<PluginListenerHandle>
-  addListener(event: 'watchFailed', listener: () => void): Promise<PluginListenerHandle>
+  addListener(event: 'inboxChanged' | 'watchFailed', listener: () => void): Promise<PluginListenerHandle>
 }
 
 const watcher = registerPlugin<PicGrabStore>('ShaftWatcher')
@@ -78,6 +78,8 @@ export function createMockPicGrabStore(sources: SourcePhoto[] = []) {
   const themes: Theme[] = []
   const folders: Subfolder[] = []
   const rows = new Map<number, PicGrabPhoto>()
+  const unavailable = new Set<number>()
+  const changes = new Set<() => void>()
   const excluded = new Set<string>()
   const listeners = new Set<(photo: PicGrabPhoto) => void>()
 
@@ -98,12 +100,12 @@ export function createMockPicGrabStore(sources: SourcePhoto[] = []) {
   }
 
   function inbox(themeId?: number | null) {
-    return photos(row => row.assignedSubfolderId === null && !excluded.has(row.mediaId + ':' + themeId))
+    return photos(row => !unavailable.has(row.mediaId) && row.assignedSubfolderId === null && !excluded.has(row.mediaId + ':' + themeId))
   }
 
   function photo(id: number) {
     const row = rows.get(id)
-    if (!row) throw new Error('图片不存在')
+    if (!row || (unavailable.has(id) && !row.storedUri)) throw new Error('图片不存在')
     return row
   }
 
@@ -280,12 +282,23 @@ export function createMockPicGrabStore(sources: SourcePhoto[] = []) {
         })),
       }
     },
-    async addListener(event: 'shaftSaved' | 'watchFailed', listener: (photo: PicGrabPhoto) => void) {
+    async addListener(event: 'shaftSaved' | 'inboxChanged' | 'watchFailed', listener: ((photo: PicGrabPhoto) => void) | (() => void)) {
+      if (event === 'inboxChanged') {
+        const changed = listener as () => void
+        changes.add(changed)
+        return { async remove() { changes.delete(changed) } }
+      }
       if (event === 'shaftSaved') listeners.add(listener)
       return { async remove() { listeners.delete(listener) } }
     },
   }
   return Object.assign(store, {
+    simulateVisibility(mediaId: number, visible: boolean) {
+      if (unavailable.has(mediaId) !== visible) return
+      if (visible) unavailable.delete(mediaId)
+      else unavailable.add(mediaId)
+      changes.forEach(listener => listener())
+    },
     simulateSave(source: SourcePhoto) {
       sources.push(source)
       if (initial === null || end === null) return

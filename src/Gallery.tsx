@@ -17,8 +17,8 @@ export function center(node: Element) {
   return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
 }
 export function Picture({ photo }: { photo: Photo }) {
-  const [bad, set] = useState(false)
-  return bad ? (
+  const [failed, setFailed] = useState<Photo>()
+  return failed === photo ? (
     <span>图片无法读取</span>
   ) : (
     <img
@@ -26,7 +26,7 @@ export function Picture({ photo }: { photo: Photo }) {
       src={src(photo)}
       loading="lazy"
       alt={photo.displayName}
-      onError={() => set(true)}
+      onError={() => setFailed(photo)}
     />
   )
 }

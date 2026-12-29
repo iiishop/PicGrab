@@ -65,3 +65,29 @@ test('directory imports merge ancestors, keep local paths and isolate same-named
   assert.equal((await store.listSubfolderPhotos({ subfolderId: b.subfolderId })).photos.length, 0)
   assert.equal((await store.listSubfolderPhotos({ subfolderId: a.subfolderId })).photos[0].mediaId, 1)
 })
+
+test('source visibility affects only inbox items and preserves hidden and archived state', async () => {
+  const store = createMockPicGrabStore([1, 2].map(mediaId => ({
+    mediaId, uri: 'sample' + mediaId, displayName: 'test.png', width: 1, height: 1, addedAtMs: 90000,
+  })))
+  await store.initialize({ initialTimeMs: 60000 })
+  const { id: themeId } = await store.createTheme({ name: 'A' })
+  const { id: subfolderId } = await store.createSubfolder({ themeId, name: 'X' })
+  await store.excludePhoto({ mediaId: 1, themeId })
+  let changes = 0
+  const listener = await store.addListener('inboxChanged', () => changes++)
+  store.simulateVisibility(1, false)
+  assert.deepEqual((await store.bootstrap()).photos.map(p => p.mediaId), [2])
+  await assert.rejects(store.archivePhoto({ mediaId: 1, subfolderId }))
+  assert.equal((await store.listSubfolderPhotos({ subfolderId })).photos.length, 0)
+  store.simulateVisibility(1, true)
+  store.simulateVisibility(1, true)
+  assert.equal(changes, 2)
+  assert.deepEqual((await store.listInboxPhotos({ themeId })).photos.map(p => p.mediaId), [2])
+  assert.deepEqual((await store.bootstrap()).photos.map(p => p.mediaId), [2, 1])
+  await listener.remove()
+  await store.archivePhoto({ mediaId: 2, subfolderId })
+  store.simulateVisibility(2, false)
+  assert.equal(changes, 2)
+  assert.equal((await store.listSubfolderPhotos({ subfolderId })).photos[0].storedUri, 'sample2')
+})

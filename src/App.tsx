@@ -26,7 +26,7 @@ export default function App() {
   const [sheet, pick] = useState(false)
   const [records, record] = useState<Receipt[]>([])
   const [all, expand] = useState(false)
-  const [message, tell] = useState('')
+  const [notice, tell] = useState<'found' | '原图已不可用' | ''>('')
   const [problem, warn] = useState('')
   const reduced = useReducedMotion()
   const feed = useRef<HTMLElement>(null)
@@ -57,11 +57,18 @@ export default function App() {
       pick(false)
     }
   }, [stopped])
+  useLayoutEffect(() => {
+    const target = press ?? (inbox ? source : undefined)
+    if (!target || !state || stopped || state.photos.some(p => p.mediaId === target.photo.mediaId)) return
+    preview(undefined)
+    sort(undefined)
+    tell('原图已不可用')
+  }, [state, stopped, inbox, source, press])
   useEffect(() => {
-    if (!message) return
+    if (!notice) return
     const timer = setTimeout(() => tell(''), 2200)
     return () => clearTimeout(timer)
-  }, [message])
+  }, [notice])
   useEffect(() => {
     if (!records.length) {
       expand(false)
@@ -110,7 +117,7 @@ export default function App() {
   if (!ready)
     return (
       <main className="center">
-        <TimeForm lib={lib} found={(n) => tell('找到 ' + n + ' 张')} />
+        <TimeForm lib={lib} found={() => tell('found')} />
       </main>
     )
   const blocked = busy || !!lib.error
@@ -155,6 +162,7 @@ export default function App() {
     })
   }
   const slide = (offset: number) => ({ opacity: 0, ...(reduced ? {} : { y: offset }) })
+  const message = notice === 'found' ? '找到 ' + state.photos.length + ' 张' : notice
   const incoming = lib.incoming
   return (
     <>
@@ -243,7 +251,6 @@ export default function App() {
             <button
               className="news"
               onClick={() => {
-                lib.announce(0)
                 read(false)
                 tell('')
                 feed.current?.scrollTo(0, 0)

@@ -3,6 +3,8 @@
 # ///
 """Run with uv run tests/browser.py after installing Playwright Chromium and npm ci."""
 
+import socket
+import time
 import subprocess
 from pathlib import Path
 
@@ -358,6 +360,75 @@ def exercise_transfer_integration(page):
     page.close()
 
 
+def exercise_visibility(page):
+    page.goto("http://127.0.0.1:5231")
+    page.locator(".primary").click()
+    page.locator(".selector").click()
+    page.locator(".sheet .add").click()
+    page.locator(".editor input").fill("Spring")
+    page.locator(".editor .primary").click()
+    expect(page.locator(".sheet")).to_have_count(0)
+    page.evaluate("""async () => {
+        const {picGrabStore:store} = await import('/src/native/picgrabPlugin.ts')
+        window.store = store
+        window.save = mediaId => store.simulateSave({
+            mediaId, addedAtMs:Date.now(), width:500, height:600,
+            uri:'data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="500" height="600"/>'),
+            displayName:'test'+mediaId
+        })
+        for (let i=1; i<=12; i++) save(i)
+    }""")
+    count = page.locator(".scroll h2 span").first
+    expect(count).to_have_text("12 张")
+    page.get_by_alt_text("test12").click()
+    expect(page.locator(".viewer")).to_be_visible()
+    # A stale save query must not resurrect either the preview or an incoming badge.
+    page.evaluate("""() => {
+        const list = store.listInboxPhotos
+        store.listInboxPhotos = async options => {
+            store.listInboxPhotos = list
+            const old = await list(options)
+            await new Promise(resolve => window.releaseOld = resolve)
+            return old
+        }
+        save(14)
+    }""")
+    page.wait_for_function("!!window.releaseOld")
+    page.evaluate("store.simulateVisibility(14, false); store.simulateVisibility(12, false)")
+    expect(count).to_have_text("11 张")
+    expect(page.locator(".viewer")).to_have_count(0)
+    page.evaluate("releaseOld(); new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+    expect(count).to_have_text("11 张")
+    expect(page.get_by_text("有 1 张新图")).to_have_count(0)
+    page.locator(".scroll").first.evaluate("node => node.scrollTop = 360")
+    page.wait_for_function("document.querySelector('.scroll').scrollTop === 360")
+    page.evaluate("requestAnimationFrame(()=>requestAnimationFrame(()=>save(13)))")
+    expect(page.locator(".news")).to_have_text("有 1 张新图")
+    page.evaluate("store.simulateVisibility(13, false)")
+    expect(page.locator(".news")).to_have_count(0)
+    expect(count).to_have_text("11 张")
+    page.evaluate("store.simulateVisibility(13, true)")
+    page.get_by_text("有 1 张新图").click()
+    expect(count).to_have_text("12 张")
+    session = page.context.new_cdp_session(page)
+    session.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": 40, "y": 220}]})
+    expect(page.locator(".sort")).to_be_visible()
+    page.evaluate("store.simulateVisibility(Number(document.querySelector('.placeholder img').alt.slice(4)), false)")
+    expect(page.locator(".sort")).to_have_count(0)
+    session.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+    expect(count).to_have_text("11 张")
+    expect(page.locator("aside")).to_have_count(0)
+    page.locator(".photo").first.click()
+    page.locator(".viewer").get_by_text("分拣").click()
+    page.locator(".sort").get_by_text("新建文件夹").click()
+    page.locator(".editor input").fill("Sky")
+    page.locator(".editor .primary").click()
+    page.locator(".sort .row").filter(has_text="Sky").click()
+    expect(page.locator("aside")).to_contain_text("已归档到Spring / Sky")
+    expect(count).to_have_text("10 张")
+    page.close()
+
+
 if __name__ == "__main__":
     server = subprocess.Popen(
         [
@@ -372,8 +443,22 @@ if __name__ == "__main__":
         cwd=Path(__file__).resolve().parents[1],
     )
     try:
+        deadline = time.monotonic() + 10
+        while server.poll() is None:
+            try:
+                with socket.create_connection(("127.0.0.1", 5231), timeout=1):
+                    break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
+        else:
+            raise RuntimeError("Vite exited before the browser test started")
         with sync_playwright() as pw:
             browser = pw.chromium.launch()
+            exercise_visibility(browser.new_page(
+                viewport={"width": 412, "height": 915}, has_touch=True, is_mobile=True,
+            ))
             check_style(browser)
             exercise(
                 browser.new_page(
