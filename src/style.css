@@ -60,22 +60,21 @@ small { margin-left: 5px; font: 14px system-ui; color: #616860 }
 
 figure {
   margin: 0 0 6%;
-  padding: 3% 3% 7%;
-  position: relative;
-  background: #fffefa;
-  box-shadow: 0 1px 2px #42351c22, 0 4px 10px #42351c0f;
+  filter: drop-shadow(-1px 2px 4px rgb(0 0 0 / 6%));
   transform-origin: 50% 0;
 }
 
+.paper {
+  background: #fffefa;
+  padding: 3% 3% 0;
+}
+
+/* The transparent cutout shapes the shadow. Keep the 7% edge in sync with layout.ts. */
 figure::after {
   content: '';
-  position: absolute;
-  bottom: 0;
-  right: 0;
-  width: 7%;
-  aspect-ratio: 1;
-  background: linear-gradient(135deg, #e9e2cf 48%, #fffefa 50%, #f7f4eb 52%);
-  box-shadow: -1px -1px 2px #49321217;
+  display: block;
+  padding-bottom: 7%;
+  background: url('./paper-edge.svg') center / 100% 100% no-repeat;
 }
 
 .frame {

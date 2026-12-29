@@ -68,7 +68,7 @@ export function ShaftMonitor({ android }: { android: boolean }) {
       {error && <p role="alert">{error}</p>}
       {photos.length ? <Gallery photos={photos} /> : (
         <section className="empty">
-          <Crane />
+          <Crane grounded />
           <h2>{active ? '等待第一张图片' : '还没有新图'}</h2>
           <p>{active ? '在 Shaft 保存图片后，回到这里查看。'
             : android ? '开始监听并允许访问所有照片，\n这里只显示 Shaft 默认目录中的新图。'
