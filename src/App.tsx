@@ -45,6 +45,7 @@ export default function App() {
   const [creation, create] = useState<Creation>()
   const [settings, configure] = useState(false)
   const [all, expand] = useState(false)
+  const [guardedTaskId, setGuardedTaskId] = useState<number | null>(null)
   const [notice, tell] = useState('')
   const [collision, ask] = useState<{ move: FolderMove; conflict: Conflict }>()
   const [problem, warn] = useState('')
@@ -138,6 +139,7 @@ export default function App() {
   useLayoutEffect(() => {
     selectionVersion.current++
     select(undefined)
+    setGuardedTaskId(null)
   }, [directoryId, deferred, visit, tab, stopped])
 
   useLayoutEffect(() => {
@@ -191,6 +193,16 @@ export default function App() {
     const timer = setTimeout(() => tell(''), 2600)
     return () => clearTimeout(timer)
   }, [notice])
+
+  useEffect(() => {
+    if (guardedTaskId == null) return
+    if (!activeTasks.some((t) => t.id === guardedTaskId)) {
+      setGuardedTaskId(null)
+      return
+    }
+    const timer = setTimeout(() => setGuardedTaskId(null), 3200)
+    return () => clearTimeout(timer)
+  }, [guardedTaskId, activeTasks])
 
   useEffect(() => {
     if (records.length <= 1) expand(false)
@@ -397,7 +409,7 @@ export default function App() {
                 if (press === undefined && inbox) void lib.reconcileCurrentScope()
               }}
             >
-              {problemText} · 重新选择 ×
+              {problemText} · <span className="nowrap">重新选择 ×</span>
             </button>
             {latestFailed && (
               <button
@@ -614,45 +626,6 @@ export default function App() {
             }}
           />
         </div>
-        <nav aria-label="主导航">
-          <button disabled={busy} aria-pressed={tab === 'inbox'} onClick={() => navigate('inbox')}>
-            <svg
-              aria-hidden="true"
-              width="22"
-              height="22"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.7"
-            >
-              <rect x="3" y="3" width="7" height="7" rx="2" />
-              <rect x="14" y="3" width="7" height="7" rx="2" />
-              <rect x="3" y="14" width="7" height="7" rx="2" />
-              <rect x="14" y="14" width="7" height="7" rx="2" />
-            </svg>
-            分拣
-          </button>
-          <button disabled={busy} aria-pressed={tab === 'folders'} onClick={() => navigate('folders')}>
-            <FolderIcon />
-            文件夹
-          </button>
-          <button disabled={busy} aria-pressed={tab === 'transfer'} onClick={() => navigate('transfer')}>
-            <svg
-              aria-hidden="true"
-              width="22"
-              height="22"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.7"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M7 20V4L2.5 8.5M7 4l4.5 4.5M17 4v16l-4.5-4.5M17 20l4.5-4.5" />
-            </svg>
-            传输
-          </button>
-        </nav>
         {showDock && (
           <div className="activity-dock">
             {activeTasks.length > 0 && (
@@ -660,30 +633,44 @@ export default function App() {
                 {activeTasks.map((t) => {
                   const remaining = pendingEntriesOf(t)
                   const doneCount = t.entries.length - remaining.length
+                  const guardNote =
+                    guardedTaskId === t.id ? coordinator.explainActiveTaskUndoProtection(t.id) : undefined
                   return (
                     <div key={t.id} className="task-row" data-batch={t.batchNo}>
-                      <div className="task-thumbs" aria-hidden="true">
-                        {remaining.slice(0, 3).map((e) => (
-                          <img key={e.photo.entryId} src={src(e.photo)} alt="" />
-                        ))}
+                      <div className="task-row-main">
+                        <div className="task-thumbs" aria-hidden="true">
+                          {remaining.slice(0, 3).map((e) => (
+                            <img key={e.photo.entryId} src={src(e.photo)} alt="" />
+                          ))}
+                        </div>
+                        <div className="task-info">
+                          <div className="task-headline">
+                            <span className="task-batch">批次 #{t.batchNo} ·&nbsp;</span>
+                            <strong className="task-title" title={t.title}>
+                              {t.title}
+                            </strong>
+                            <span className="task-progress">
+                              （{doneCount}/{t.entries.length}）
+                            </span>
+                          </div>
+                          <small>处理中：{formatEntryPreview(remaining, 3)}</small>
+                        </div>
+                        {t.kind !== 'undo' && (
+                          <button
+                            type="button"
+                            className="task-guard"
+                            aria-expanded={guardedTaskId === t.id}
+                            aria-label={`批次 #${t.batchNo} 处理中，暂不可撤销`}
+                            onClick={() => setGuardedTaskId((prev) => (prev === t.id ? null : t.id))}
+                          >
+                            写入中
+                          </button>
+                        )}
                       </div>
-                      <div className="task-info">
-                        <strong>
-                          批次 #{t.batchNo} · {t.title}（{doneCount}/{t.entries.length}）
-                        </strong>
-                        <small>
-                          处理中：{formatEntryPreview(remaining, 3)}
-                        </small>
-                      </div>
-                      {t.kind !== 'undo' && (
-                        <button
-                          type="button"
-                          className="task-guard"
-                          aria-label={`批次 #${t.batchNo} 处理中，暂不可撤销`}
-                          onClick={() => tell(coordinator.explainActiveTaskUndoProtection(t.id) ?? '')}
-                        >
-                          写入中
-                        </button>
+                      {guardNote && (
+                        <p className="task-guard-note" aria-live="polite">
+                          {guardNote}
+                        </p>
                       )}
                     </div>
                   )
@@ -725,6 +712,45 @@ export default function App() {
             )}
           </div>
         )}
+        <nav aria-label="主导航">
+          <button disabled={busy} aria-pressed={tab === 'inbox'} onClick={() => navigate('inbox')}>
+            <svg
+              aria-hidden="true"
+              width="22"
+              height="22"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.7"
+            >
+              <rect x="3" y="3" width="7" height="7" rx="2" />
+              <rect x="14" y="3" width="7" height="7" rx="2" />
+              <rect x="3" y="14" width="7" height="7" rx="2" />
+              <rect x="14" y="14" width="7" height="7" rx="2" />
+            </svg>
+            分拣
+          </button>
+          <button disabled={busy} aria-pressed={tab === 'folders'} onClick={() => navigate('folders')}>
+            <FolderIcon />
+            文件夹
+          </button>
+          <button disabled={busy} aria-pressed={tab === 'transfer'} onClick={() => navigate('transfer')}>
+            <svg
+              aria-hidden="true"
+              width="22"
+              height="22"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.7"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M7 20V4L2.5 8.5M7 4l4.5 4.5M17 4v16l-4.5-4.5M17 20l4.5-4.5" />
+            </svg>
+            传输
+          </button>
+        </nav>
       </main>
       <AnimatePresence>
         {settings && (

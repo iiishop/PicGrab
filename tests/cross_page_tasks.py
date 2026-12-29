@@ -238,9 +238,11 @@ def exercise_main_cross_page(page, port: int, record_pace: bool = False):
     expect(page.locator(".task-activity")).to_contain_text("批次 #1 · 归档到 甲（2/6）")
     pause(400)
 
-    # Tapping in-flight guard on Batch #1 explains local protection without touching Batch #2!
+    # Tapping in-flight guard on Batch #1 explains local protection inline without touching Batch #2!
     page.locator(".task-activity .task-guard").tap()
-    expect(page.locator(".news")).to_contain_text("批次 #1（归档到 甲）还有 4 张正在处理，完成后自动开放撤销")
+    expect(page.locator(".task-activity .task-guard-note")).to_contain_text(
+        "批次 #1（归档到 甲）还有 4 张正在处理，完成后自动开放撤销"
+    )
     expect(page.locator("aside")).to_contain_text("#2 · 乙 → 乙/精选")
     pause(450)
 
@@ -702,6 +704,211 @@ def exercise_mid_batch_stay_on_source(page, port: int):
     assert page.evaluate("async () => (await __store.listDirectoryPhotos({ directoryId: null })).photos.length") == 12
 
 
+def exercise_same_photo_superseded_and_returned(page, port: int):
+    """Verify Sentinel round-2 invariants:
+    1) Superseded photo (#1->#2->#3) is excluded from old #1 receipt while remaining 5 stay undoable and #3 stays intact.
+    2) Photo returned from 甲 to 根目录 by #2 while #1 is at 1/6 immediately appears in 根目录 (7 visible, not 6).
+    """
+    seed_page(page, port, show_dot=False)
+    page.evaluate("() => __store.importDirectories({ paths: ['甲/子类'] })")
+    session = page.context.new_cdp_session(page)
+    page.evaluate("""() => {
+        const origSort = __store.sortPhoto.bind(__store)
+        window.__jiaGates = []
+        __store.sortPhoto = async opts => {
+            if (opts.targetDirectoryId === __dirs.jiaId) {
+                await new Promise(resolve => window.__jiaGates.push(resolve))
+            }
+            return origSort(opts)
+        }
+    }""")
+
+    # 6 photos -> 甲, release 1/6.
+    page.get_by_text("多选", exact=True).tap()
+    for i in range(6):
+        page.locator(".photo").nth(i).tap()
+    drag_selected_to_folder(page, session, "甲")
+    page.wait_for_function("window.__jiaGates.length > 0")
+    page.evaluate("window.__jiaGates.shift()()")
+    expect(page.locator(".task-activity")).to_contain_text("1/6")
+
+    # Open 甲, move photo 1 -> 甲/子类 (#2), then return it to 甲 (#3).
+    page.locator(".directory-strip button").filter(has_text="甲").tap()
+    expect(page.locator(".photo")).to_have_count(1)
+    first_id = int(page.locator(".photo").first.get_attribute("data-entry"))
+    page.locator(".photo").first.tap()
+    page.locator(".viewer").get_by_text("分拣").tap()
+    page.locator(".safe .row").filter(has_text="子类").tap()
+    expect(page.locator(".photo")).to_have_count(0)
+    page.locator(".directory-strip button").filter(has_text="子类").tap()
+    page.locator(".photo").first.tap()
+    page.locator(".viewer").get_by_text("分拣").tap()
+    page.locator(".safe .row").filter(has_text="不属于").tap()
+    expect(page.locator("aside")).to_contain_text("#3")
+
+    # Finish remaining 5 of #1 -> #1 receipt must hold ONLY 5 photos, leaving photo 1 owned by #3!
+    for _ in range(5):
+        page.wait_for_function("window.__jiaGates.length > 0")
+        page.evaluate("window.__jiaGates.shift()()")
+    expect(page.locator(".task-activity")).to_have_count(0)
+    page.locator("aside").get_by_text("2 笔", exact=True).tap()
+    expect(page.locator('aside > div[data-batch="1"]')).to_contain_text("5 张已归档到 甲")
+    page.locator('aside > div[data-batch="1"]').get_by_text("撤销", exact=True).tap()
+    expect(page.locator('aside > div[data-batch="1"]')).to_have_count(0)
+    state = page.evaluate("""async () => ({
+        jiaIds: (await __store.listDirectoryPhotos({ directoryId: __dirs.jiaId })).photos.map(p => p.entryId),
+        waiting: (await __computer.transferStatus()).waiting,
+    })""")
+    assert state == {"jiaIds": [first_id], "waiting": 1}, state
+    # Undo #3 cleanly restores photo 1 to 甲/子类 without error.
+    page.locator('aside > div[data-batch="3"]').get_by_text("撤销", exact=True).tap()
+    expect(page.locator(".photo")).to_have_count(1)
+    expect(page.locator('[role="alert"]')).to_have_count(0)
+
+    # Now test returning photo 1 to root mid-batch -> immediately visible as 7th photo in root!
+    page.get_by_label("上一级", exact=True).tap()
+    page.get_by_label("上一级", exact=True).tap()
+    expect(page.locator(".directory-path")).to_have_text("根目录")
+    expect(page.locator(".photo")).to_have_count(11)
+    page.get_by_text("多选", exact=True).tap()
+    for i in range(6):
+        page.locator(".photo").nth(i).tap()
+    drag_selected_to_folder(page, session, "甲")
+    page.wait_for_function("window.__jiaGates.length > 0")
+    page.evaluate("window.__jiaGates.shift()()")
+    expect(page.locator(".task-activity")).to_contain_text("1/6")
+    page.locator(".directory-strip button").filter(has_text="甲").tap()
+    expect(page.locator(".photo")).to_have_count(1)
+    page.locator(".photo").first.tap()
+    page.locator(".viewer").get_by_text("分拣").tap()
+    page.locator(".safe .row").filter(has_text="不属于").tap()
+    page.get_by_label("上一级", exact=True).tap()
+    expect(page.locator(".directory-path")).to_have_text("根目录")
+    # 11 - 5 still-in-flight = 6 (the returned photo MUST be visible immediately!).
+    expect(page.locator(".photo")).to_have_count(6)
+    for _ in range(5):
+        page.wait_for_function("window.__jiaGates.length > 0")
+        page.evaluate("window.__jiaGates.shift()()")
+    expect(page.locator(".task-activity")).to_have_count(0)
+    expect(page.locator(".photo")).to_have_count(6)
+
+
+def exercise_visual_dock_and_folder_ux(page, port: int, out_dir: Path | None = None):
+    """Verify all 3 Iris DEA-1048 visual checks:
+    1) 12 top-level folders with last row '雨季' having child: scrollable completely above single/dual/expanded dock with zero hit occlusion.
+    2) Tapping '写入中' on Folders tab shows visible inline .task-guard-note and clears on tab switch.
+    3) Long target directory name '夏日旅行精选原图' preserves visible '（1/6）' progress without truncation.
+    """
+    seed_page(page, port, show_dot=False)
+    page.evaluate("""async () => {
+        await __store.importDirectories({
+            paths: ['夏日旅行精选原图', '星海', '山岚', '云间', '月光', '花火', '青空', '冬雪', '晨曦', '雨季/子集']
+        })
+        const dirs = (await __store.listDirectories()).directories
+        window.__longId = dirs.find(d => d.relativePath === '夏日旅行精选原图').id
+        __store.simulateVisibility(1, false)
+        __store.simulateVisibility(1, true)
+        const origSort = __store.sortPhoto.bind(__store)
+        window.__longGates = []
+        __store.sortPhoto = async opts => {
+            if (opts.targetDirectoryId === __longId) {
+                await new Promise(resolve => window.__longGates.push(resolve))
+            }
+            return origSort(opts)
+        }
+    }""")
+    session = page.context.new_cdp_session(page)
+
+    # Sort 6 photos into long folder name '夏日旅行精选原图' (#4 on ring) and release 1/6.
+    page.get_by_text("多选", exact=True).tap()
+    for i in range(6):
+        page.locator(".photo").nth(i).tap()
+    drag_selected_to_folder(page, session, "夏日旅行精选原图")
+    page.wait_for_function("window.__longGates.length > 0")
+    page.evaluate("window.__longGates.shift()()")
+    expect(page.locator(".task-progress")).to_have_text("（1/6）")
+
+    # Check 3: Long folder name MUST keep '批次 #1' and '（1/6）' fully visible inside .task-row!
+    geom = page.evaluate("""() => {
+        const row = document.querySelector('.task-row').getBoundingClientRect()
+        const batch = document.querySelector('.task-batch').getBoundingClientRect()
+        const prog = document.querySelector('.task-progress').getBoundingClientRect()
+        const guard = document.querySelector('.task-guard').getBoundingClientRect()
+        return {
+            batchVisible: batch.width > 20 && batch.left >= row.left,
+            progVisible: prog.width > 20 && prog.right <= guard.left + 1 && prog.right <= row.right,
+        }
+    }""")
+    assert geom == {"batchVisible": True, "progVisible": True}, geom
+    if out_dir:
+        page.wait_for_timeout(420)
+        page.screenshot(path=out_dir / "iris-long-name.png")
+
+    def verify_last_row_reachable(label: str):
+        listing = page.locator(".directory-list")
+        listing.evaluate("e => { e.scrollTop = e.scrollHeight }")
+        page.wait_for_timeout(420)
+        row = page.locator(".directory-item").filter(has_text="雨季")
+        child_btn = row.locator("button").nth(1)
+        main_btn = row.locator("button").nth(0)
+        hit_check = page.evaluate("""() => {
+            const dock = document.querySelector('.activity-dock')?.getBoundingClientRect()
+            const rows = [...document.querySelectorAll('.directory-item')]
+            const last = rows.find(r => r.textContent.includes('雨季'))
+            const rRect = last.getBoundingClientRect()
+            const btns = last.querySelectorAll('button')
+            const hitOf = (el) => {
+                const b = el.getBoundingClientRect()
+                const cx = b.left + b.width / 2
+                const cy = b.top + b.height / 2
+                const hit = document.elementFromPoint(cx, cy)
+                return { ok: !!hit && el.contains(hit), hitText: hit?.textContent?.trim() ?? '' }
+            }
+            return {
+                aboveDock: !dock || rRect.bottom <= dock.top + 1,
+                mainHit: hitOf(btns[0]),
+                childHit: hitOf(btns[1]),
+            }
+        }""")
+        assert hit_check["aboveDock"] and hit_check["mainHit"]["ok"] and hit_check["childHit"]["ok"], (label, hit_check)
+        if out_dir:
+            page.screenshot(path=out_dir / f"iris-{label}.png")
+
+    # Check 1a (single-layer dock) + Check 2 (inline guard note visible on Folders tab!).
+    page.locator("nav").get_by_role("button", name="文件夹", exact=True).tap()
+    expect(page.locator(".directory-browser")).to_be_visible()
+    verify_last_row_reachable("single-end")
+
+    # Tap '写入中' on Folders tab -> inline note MUST be visible, last row STILL reachable, and clears on tab switch!
+    page.locator(".task-activity .task-guard").tap()
+    expect(page.locator(".task-activity .task-guard-note")).to_be_visible()
+    expect(page.locator(".task-activity .task-guard-note")).to_contain_text("还有 5 张正在处理，完成后自动开放撤销")
+    verify_last_row_reachable("folder-guard")
+
+    # Open 乙, sort 2 photos (#2, #3) to 乙/精选, return to Folders tab -> verify dual-layer AND expanded 2-batch reachability!
+    page.locator(".directory-list").evaluate("e => { e.scrollTop = 0 }")
+    page.locator(".directory-item").filter(has_text="乙").locator("button").first.tap()
+    expect(page.locator(".task-activity .task-guard-note")).to_have_count(0)
+    for _ in range(2):
+        page.locator(".photo").first.tap()
+        page.locator(".viewer").get_by_text("分拣").tap()
+        page.locator(".safe .row").filter(has_text="精选").tap()
+    page.get_by_text("‹ 文件夹", exact=True).tap()
+    expect(page.locator(".directory-browser")).to_be_visible()
+    expect(page.locator("aside")).to_contain_text("2 笔")
+    verify_last_row_reachable("dual-end")
+
+    page.locator("aside").get_by_text("2 笔", exact=True).tap()
+    expect(page.locator("aside > div")).to_have_count(2)
+    verify_last_row_reachable("expanded-end")
+
+    # Drain remaining gates cleanly.
+    for _ in range(5):
+        page.wait_for_function("window.__longGates.length > 0")
+        page.evaluate("window.__longGates.shift()()")
+    expect(page.locator(".task-activity")).to_have_count(0)
+
+
 def exercise_interrupted_undo_restart(page, port: int, undone_count: int, expected_phrase: str, expect_complete: bool):
     """Cold restart mid-undo at 0/6, 2/6, and 6/6: verify exact recovery message, folder counts, and transfer queue."""
     seed_page(page, port, show_dot=False)
@@ -830,9 +1037,10 @@ if __name__ == "__main__":
                     vp.close()
                     print(f"VIDEO_SAVED={video_path}")
 
-                # 3. Mid-batch stay-on-source + conflict guards + partial failure retry + background/restart recovery + interrupted undo (0/6, 2/6, 6/6).
+                # 3. Stay-on-source + same-photo superseding/return + visual dock/folder UX + conflict guards + partial retry + background/restart + interrupted undo (0/6, 2/6, 6/6).
                 for fn in (
                     exercise_mid_batch_stay_on_source,
+                    exercise_same_photo_superseded_and_returned,
                     exercise_conflict_and_recovery,
                     exercise_partial_failure_and_retry,
                     exercise_background_and_restart,
@@ -841,6 +1049,10 @@ if __name__ == "__main__":
                     p.set_default_timeout(6000)
                     fn(p, port)
                     p.close()
+                p = browser.new_page(viewport=size, has_touch=True, is_mobile=True)
+                p.set_default_timeout(6000)
+                exercise_visual_dock_and_folder_ux(p, port, out_dir)
+                p.close()
                 for undone_count, expected_phrase, expect_complete in [
                     (0, "上次撤销已中断：批次 #1 的 6 张尚未撤销，仍留在 甲", False),
                     (2, "上次中断已恢复：批次 #1（撤销批次 #1）已撤销 2 张，剩余 4 张仍留在 甲", False),

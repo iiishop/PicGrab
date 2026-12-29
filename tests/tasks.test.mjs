@@ -732,3 +732,178 @@ test('interrupted undo recovery accurately distinguishes 0/6, partial 2/6, and f
     assert.doesNotMatch(defRec[0].summary, /确认完成/)
   }
 })
+
+test('newer mutations supersede only touched entries in older receipts and stop old batch projection from hiding returned items', async (t) => {
+  const { store, directories, dir, rootPhotos, transfers, TaskCoordinator } = await setupFixture(t)
+  const jia = dir('甲')
+  const jiaSub = dir('甲/头像')
+  const coord = new TaskCoordinator({ store, storage: null })
+  const selected = rootPhotos.slice(0, 6)
+
+  const gates = new Map()
+  const origSort = store.sortPhoto.bind(store)
+  store.sortPhoto = async (opts) => {
+    if (opts.targetDirectoryId === jia.id) {
+      const g = deferredPromise()
+      gates.set(opts.entryId, g)
+      await g.promise
+    }
+    return origSort(opts)
+  }
+
+  // Batch #1: 6 photos from root -> 甲; release only photo 0 (1/6).
+  const sub1 = coord.submitCommit({
+    photos: selected,
+    choice: { folder: jia },
+    sourceScope: root,
+    sourcePath: '根目录',
+    directories,
+    batch: true,
+  })
+  while (!gates.has(selected[0].entryId)) await Promise.resolve()
+  gates.get(selected[0].entryId).resolve()
+  await new Promise((r) => setTimeout(r, 10))
+
+  // Batch #2: move photo 0 from 甲 -> 甲/头像; Batch #3: return photo 0 from 甲/头像 -> 甲.
+  await coord.submitCommit({
+    photos: [selected[0]],
+    choice: { folder: jiaSub },
+    sourceScope: { directoryId: jia.id, deferred: false },
+    sourcePath: '甲',
+    directories,
+    batch: false,
+  }).promise
+  await coord.submitCommit({
+    photos: [selected[0]],
+    choice: {},
+    sourceScope: { directoryId: jiaSub.id, deferred: false },
+    sourcePath: '甲/头像',
+    directories,
+    batch: false,
+  }).promise
+
+  // Release remaining 5 of Batch #1.
+  for (const photo of selected.slice(1)) {
+    while (!gates.has(photo.entryId)) await Promise.resolve()
+    gates.get(photo.entryId).resolve()
+    await new Promise((r) => setTimeout(r, 5))
+  }
+  await sub1.promise
+
+  // Receipt #1 must exclude superseded photo 0 and preserve undo for the remaining 5 entries!
+  const receipts = coord.getSnapshot().receipts
+  assert.deepEqual(receipts.map((r) => r.batchNo), [3, 1])
+  const r1 = receipts.find((r) => r.batchNo === 1)
+  const r3 = receipts.find((r) => r.batchNo === 3)
+  assert.equal(r1.entries.length, 5)
+  assert.equal(r1.entries.some((e) => e.photo.entryId === selected[0].entryId), false)
+
+  // Undo #1 -> leaves photo 0 in 甲 with 1 waiting transfer; then undo #3 cleanly restores photo 0 to 甲/头像!
+  await coord.submitUndo(r1.id).promise
+  assert.deepEqual((await store.listDirectoryPhotos({ directoryId: jia.id })).photos.map((p) => p.entryId), [
+    selected[0].entryId,
+  ])
+  assert.equal(transfers.size, 1)
+  assert.equal(transfers.get(selected[0].entryId)?.relativeDir, '甲')
+  const undo3 = await coord.submitUndo(r3.id).promise
+  assert.equal(undo3.failed.length, 0)
+  assert.deepEqual((await store.listDirectoryPhotos({ directoryId: jiaSub.id })).photos.map((p) => p.entryId), [
+    selected[0].entryId,
+  ])
+
+  // Also verify return-to-root mid-batch: photo returned by Batch #2 must NOT be hidden by still-running Batch #1!
+  const { store: s2, directories: d2, dir: dir2, rootPhotos: rp2, TaskCoordinator: TC2 } = await setupFixture(t)
+  const jia2 = dir2('甲')
+  const coord2 = new TC2({ store: s2, storage: null })
+  const sel2 = rp2.slice(0, 6)
+  const gates2 = new Map()
+  const origSort2 = s2.sortPhoto.bind(s2)
+  s2.sortPhoto = async (opts) => {
+    if (opts.targetDirectoryId === jia2.id) {
+      const g = deferredPromise()
+      gates2.set(opts.entryId, g)
+      await g.promise
+    }
+    return origSort2(opts)
+  }
+  const b1 = coord2.submitCommit({
+    photos: sel2,
+    choice: { folder: jia2 },
+    sourceScope: root,
+    sourcePath: '根目录',
+    directories: d2,
+    batch: true,
+  })
+  while (!gates2.has(sel2[0].entryId)) await Promise.resolve()
+  gates2.get(sel2[0].entryId).resolve()
+  await new Promise((r) => setTimeout(r, 10))
+  await coord2.submitCommit({
+    photos: [sel2[0]],
+    choice: {},
+    sourceScope: { directoryId: jia2.id, deferred: false },
+    sourcePath: '甲',
+    directories: d2,
+    batch: false,
+  }).promise
+  const rawRootNow = (await s2.listDirectoryPhotos({ directoryId: null })).photos
+  assert.equal(rawRootNow.length, 12)
+  const projected = coord2.projectPhotos(rawRootNow, root)
+  assert.equal(projected.length, 7)
+  assert.equal(projected.some((p) => p.entryId === sel2[0].entryId), true)
+  for (const photo of sel2.slice(1)) {
+    while (!gates2.has(photo.entryId)) await Promise.resolve()
+    gates2.get(photo.entryId).resolve()
+    await new Promise((r) => setTimeout(r, 5))
+  }
+  await b1.promise
+})
+
+test('unresolved interrupted journal uses unique cross-restart identity and survives concurrent new task after restart', async (t) => {
+  const { store, directories, dir, rootPhotos, TaskCoordinator } = await setupFixture(t)
+  const storage = memoryStorage()
+  const old = new TaskCoordinator({ store, storage })
+  const origSort = store.sortPhoto.bind(store)
+  const gate = deferredPromise()
+  store.sortPhoto = async (opts) => {
+    await gate.promise
+    return origSort(opts)
+  }
+
+  old.submitCommit({
+    photos: [rootPhotos[0]],
+    choice: { folder: dir('甲') },
+    sourceScope: root,
+    sourcePath: '根目录',
+    directories,
+    batch: false,
+  })
+
+  // Cold boot hits transient read failure -> keeps old journal record.
+  const fresh = new TaskCoordinator({ store, storage })
+  const origRead = store.listDirectoryPhotos.bind(store)
+  store.listDirectoryPhotos = async () => {
+    throw new Error('read unavailable')
+  }
+  assert.deepEqual(await fresh.reconcileInterrupted(), [])
+  assert.equal(fresh.hasUnresolvedJournal(), true)
+
+  // Before retry, user starts a brand-new task (in-flight) -> must NOT collide with old journal record!
+  store.listDirectoryPhotos = origRead
+  fresh.submitCommit({
+    photos: [rootPhotos[1]],
+    choice: { folder: dir('甲') },
+    sourceScope: root,
+    sourcePath: '根目录',
+    directories,
+    batch: false,
+  })
+  const restored = await fresh.reconcileInterrupted()
+  assert.equal(restored.length, 1)
+  assert.equal(restored[0].batchNo, 1)
+  assert.equal(restored[0].remainingCount, 1)
+  assert.equal(fresh.hasUnresolvedJournal(), false)
+  // Live in-flight task #2 must still remain persisted in journal.
+  const persisted = JSON.parse(storage.getItem('picgrab:inflight-tasks:v1'))
+  assert.equal(persisted.length, 1)
+  assert.equal(persisted[0].batchNo, 2)
+})

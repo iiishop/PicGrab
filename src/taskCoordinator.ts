@@ -15,6 +15,8 @@ export type TaskEntry = {
 
 export type ActiveTask = {
   id: number
+  journalKey: string
+  opSeq: number
   batchNo: number
   kind: TaskKind
   title: string
@@ -37,6 +39,7 @@ export type ActiveTask = {
 
 export type CompletedReceipt = {
   id: number
+  opSeq: number
   batchNo: number
   sourceScope: Scope
   sourcePath: string
@@ -45,6 +48,9 @@ export type CompletedReceipt = {
   entries: BatchReceipt[]
   scroll?: { before: number; directoryId: number | null; deferred: boolean }
   message: string
+  choice: SortChoice
+  directories: Directory[]
+  batch: boolean
   completedAtMs: number
   end: number
   retryOfBatchNo?: number
@@ -134,6 +140,7 @@ type PersistedUndoEntry =
 
 type PersistedTaskRecord = {
   id: number
+  journalKey?: string
   batchNo: number
   kind: TaskKind
   title: string
@@ -206,6 +213,22 @@ export type CoordinatorCallbacks = {
 }
 
 const STORAGE_KEY = 'picgrab:inflight-tasks:v1'
+
+let journalNonce = 0
+function createJournalKey(): string {
+  try {
+    if (typeof globalThis.crypto?.randomUUID === 'function') {
+      return globalThis.crypto.randomUUID()
+    }
+  } catch {
+    // Fallback below.
+  }
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}-${++journalNonce}`
+}
+
+function mutatedEntryId(r: BatchReceipt): number {
+  return r.kind === 'copy' ? r.createdEntryId : r.photo.entryId
+}
 
 export function errorReason(error: unknown) {
   const { code, message } = (error ?? {}) as { code?: string; message?: string }
@@ -470,6 +493,8 @@ export class TaskCoordinator {
   private hidden = false
   private nextId = 0
   private nextBatchNo = 0
+  private nextOpSeq = 0
+  private entryLatestOp = new Map<number, number>()
   private activeTasks: ActiveTask[] = []
   private receipts: CompletedReceipt[] = []
   private failedTasks: FailedTask[] = []
@@ -651,26 +676,66 @@ export class TaskCoordinator {
     return undefined
   }
 
+  private recordEntryMutation(entryId: number, opSeq: number) {
+    const prev = this.entryLatestOp.get(entryId) ?? 0
+    if (opSeq > prev) this.entryLatestOp.set(entryId, opSeq)
+    // Prune ONLY the superseded entry from any older completed receipt so untouched
+    // sibling entries in that older batch keep full undo capability.
+    let changed = false
+    const updated: CompletedReceipt[] = []
+    for (const r of this.receipts) {
+      if (r.opSeq >= opSeq) {
+        updated.push(r)
+        continue
+      }
+      const kept = r.entries.filter((item) => mutatedEntryId(item) !== entryId)
+      if (kept.length === r.entries.length) {
+        updated.push(r)
+        continue
+      }
+      changed = true
+      if (kept.length > 0) {
+        updated.push({
+          ...r,
+          entries: kept,
+          message: buildReceiptMessage(kept, r.choice, r.sourceScope, r.directories, r.batch || kept.length > 1),
+        })
+      }
+    }
+    if (changed) this.receipts = updated
+  }
+
   projectPhotos(rawPhotos: readonly PicGrabPhoto[], scope: Scope): PicGrabPhoto[] {
     if (!this.activeTasks.length || !rawPhotos.length) return [...rawPhotos]
     const hiddenIds = new Set<number>()
     for (const task of this.activeTasks) {
       if (task.kind === 'undo') {
         for (const entry of task.entries) {
-          // Keep pending, running, AND already-succeeded departures hidden until the batch settles
-          // so stale snapshots never resurrect departed entries mid-batch; failed entries reappear immediately.
-          if (entry.state === 'failed') continue
-          if (!entry.receipt) continue
+          if (entry.state === 'failed' || !entry.receipt) continue
+          const departId = receiptDepartureEntryId(entry.receipt)
+          // For already-succeeded items, stop hiding if a newer committed operation took ownership
+          // of that entry (e.g. moved it back into `scope`).
+          if (
+            entry.state === 'succeeded' &&
+            (this.entryLatestOp.get(departId) ?? 0) > task.opSeq
+          ) {
+            continue
+          }
           const departScope = receiptDepartureScope(entry.receipt)
           if (departScope && sameScope(departScope, scope)) {
-            hiddenIds.add(receiptDepartureEntryId(entry.receipt))
+            hiddenIds.add(departId)
           }
         }
       } else if (task.leavesSource && sameScope(task.sourceScope, scope)) {
         for (const entry of task.entries) {
-          if (entry.state !== 'failed') {
-            hiddenIds.add(entry.photo.entryId)
+          if (entry.state === 'failed') continue
+          if (
+            entry.state === 'succeeded' &&
+            (this.entryLatestOp.get(entry.photo.entryId) ?? 0) > task.opSeq
+          ) {
+            continue
           }
+          hiddenIds.add(entry.photo.entryId)
         }
       }
     }
@@ -687,6 +752,7 @@ export class TaskCoordinator {
     try {
       const activeRecords: PersistedTaskRecord[] = this.activeTasks.map((task) => ({
         id: task.id,
+        journalKey: task.journalKey,
         batchNo: task.batchNo,
         kind: task.kind,
         title: task.title,
@@ -743,7 +809,8 @@ export class TaskCoordinator {
       return []
     }
 
-    const activeIds = new Set(this.activeTasks.map((t) => t.id))
+    // Match live in-process tasks strictly by unique cross-restart journalKey (never reusable numeric id).
+    const activeKeys = new Set(this.activeTasks.map((t) => t.journalKey))
     const scopeCache = new Map<string, Set<number>>()
     const readScopeIds = async (scope: Scope): Promise<Set<number>> => {
       const key = `${scope.directoryId ?? 'root'}:${scope.deferred ? 1 : 0}`
@@ -769,8 +836,11 @@ export class TaskCoordinator {
     const nextUnresolved: PersistedTaskRecord[] = []
 
     for (const rec of records) {
-      if (!rec || activeIds.has(rec.id)) continue
+      if (!rec) continue
+      if (rec.journalKey && activeKeys.has(rec.journalKey)) continue
       if (!Array.isArray(rec.entryIds) || !rec.entryIds.length) continue
+      // Advance counters above any persisted record even if DB verification fails below.
+      if (rec.id > this.nextId) this.nextId = rec.id
       if (rec.batchNo > this.nextBatchNo) this.nextBatchNo = rec.batchNo
       const idSet = new Set<number>(rec.entryIds)
       let confirmedCount = 0
@@ -947,9 +1017,12 @@ export class TaskCoordinator {
 
     const meta = classifyCommit(options.choice, options.sourceScope, options.directories)
     const id = ++this.nextId
+    const opSeq = ++this.nextOpSeq
     const batchNo = ++this.nextBatchNo
     const task: ActiveTask = {
       id,
+      journalKey: createJournalKey(),
+      opSeq,
       batchNo,
       kind: meta.kind,
       title: meta.title,
@@ -1001,6 +1074,7 @@ export class TaskCoordinator {
             task.entries[idx].state = 'succeeded'
             task.entries[idx].receipt = receipt
           }
+          this.recordEntryMutation(mutatedEntryId(receipt), task.opSeq)
           this.persistJournal()
           this.emit()
           this.callbacks.onCommitEntry?.(task, receipt)
@@ -1022,25 +1096,33 @@ export class TaskCoordinator {
     this.persistJournal()
 
     let receipt: CompletedReceipt | undefined
-    if (succeeded.length > 0) {
+    // Exclude any entry already superseded by a newer committed operation while this batch was in flight,
+    // preserving full undo capability for the remaining untouched entries in this batch.
+    const undoableSucceeded = succeeded.filter(
+      (item) => (this.entryLatestOp.get(mutatedEntryId(item)) ?? 0) === task.opSeq,
+    )
+    if (undoableSucceeded.length > 0) {
       const completedAtMs = this.now()
+      const useBatchLabel = options.batch || undoableSucceeded.length > 1
+      const dirsCopy = [...options.directories]
       const message = buildReceiptMessage(
-        succeeded,
+        undoableSucceeded,
         options.choice,
         options.sourceScope,
-        options.directories,
-        options.batch,
+        dirsCopy,
+        useBatchLabel,
       )
       const targetPart = task.targetPath ? ` → ${task.targetPath}` : ''
       const retryPart = task.retryOfBatchNo ? `（重试 #${task.retryOfBatchNo}）` : ''
       receipt = {
         id: ++this.nextId,
+        opSeq: task.opSeq,
         batchNo: task.batchNo,
         sourceScope: options.sourceScope,
         sourcePath: options.sourcePath,
         targetPath: task.targetPath,
         summaryLabel: `#${task.batchNo}${retryPart} · ${options.sourcePath}${targetPart}`,
-        entries: succeeded,
+        entries: undoableSucceeded,
         scroll:
           options.batch && options.scrollBefore != null
             ? {
@@ -1050,19 +1132,15 @@ export class TaskCoordinator {
               }
             : undefined,
         message,
+        choice: options.choice,
+        directories: dirsCopy,
+        batch: useBatchLabel,
         completedAtMs,
         end: completedAtMs + this.ttlMs,
         retryOfBatchNo: task.retryOfBatchNo,
       }
-      const keys = new Set(succeeded.map((r) => r.key))
-      // Only supersede strictly older batches touching the same entry keys; keep batchNo descending
-      // so a late-completing older batch never jumps above a newer batch in slot 0.
-      const filtered = this.receipts.filter(
-        (existing) =>
-          existing.batchNo > receipt!.batchNo ||
-          !existing.entries.some((entry) => keys.has(entry.key)),
-      )
-      this.receipts = [receipt, ...filtered].sort((a, b) => b.batchNo - a.batchNo)
+      // Keep batchNo descending so a late-completing older batch never jumps above a newer batch in slot 0.
+      this.receipts = [receipt, ...this.receipts].sort((a, b) => b.batchNo - a.batchNo)
     }
 
     const formattedFailed = failed.map((f) => ({
@@ -1157,6 +1235,7 @@ export class TaskCoordinator {
     this.receipts = this.receipts.filter((r) => r.id !== receiptId)
 
     const id = ++this.nextId
+    const opSeq = ++this.nextOpSeq
     const firstKind = receipt.entries[0]?.kind
     const undoOriginPath =
       receipt.targetPath ??
@@ -1169,6 +1248,8 @@ export class TaskCoordinator {
             : receipt.sourcePath)
     const task: ActiveTask = {
       id,
+      journalKey: createJournalKey(),
+      opSeq,
       batchNo: receipt.batchNo,
       kind: 'undo',
       title: `撤销批次 #${receipt.batchNo}`,
@@ -1216,6 +1297,7 @@ export class TaskCoordinator {
         if (idx != null) {
           task.entries[idx].state = 'succeeded'
         }
+        this.recordEntryMutation(mutatedEntryId(item), task.opSeq)
         this.persistJournal()
         this.emit()
         this.callbacks.onUndoEntry?.(task, item)
@@ -1312,6 +1394,7 @@ export class TaskCoordinator {
     this.failedTasks = []
     this.recoveries = []
     this.unresolvedJournal = []
+    this.entryLatestOp.clear()
     this.persistJournal()
     this.emit()
   }

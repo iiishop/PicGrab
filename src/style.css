@@ -977,23 +977,26 @@ nav [aria-pressed='true'] svg .folder-body {
   flex: 1;
   min-width: 0;
 }
+.nowrap {
+  white-space: nowrap;
+  display: inline-block;
+}
+.directory-list {
+  flex: 1;
+  min-height: 0;
+}
 .activity-dock {
-  position: absolute;
-  bottom: 74px;
-  left: 16px;
-  right: 16px;
+  flex: none;
+  padding: 6px 16px 8px;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  pointer-events: none;
-  z-index: 6;
-}
-.activity-dock > * {
-  pointer-events: auto;
+  max-height: 44%;
+  background: var(--color-apple-grey);
 }
 .activity-dock aside {
   position: static;
-  max-height: 32vh;
+  max-height: 28vh;
   overflow: auto;
 }
 .activity-dock aside > div > img,
@@ -1020,7 +1023,6 @@ nav [aria-pressed='true'] svg .folder-body {
   white-space: nowrap;
 }
 .receipt-meta,
-.task-info strong,
 .task-info small {
   display: block;
   max-width: 100%;
@@ -1036,20 +1038,25 @@ nav [aria-pressed='true'] svg .folder-body {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 24vh;
+  max-height: 22vh;
   overflow: auto;
 }
 .task-row {
   display: flex;
-  align-items: center;
-  gap: 10px;
+  flex-direction: column;
+  gap: 6px;
   background: rgb(255 255 255 / 95%);
   backdrop-filter: blur(12px);
-  min-height: 54px;
   padding: 8px 14px;
   border-radius: 20px;
   box-shadow: var(--surface);
   border: 1px solid rgb(0 113 227 / 18%);
+}
+.task-row-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
 }
 .task-thumbs {
   display: flex;
@@ -1072,12 +1079,28 @@ nav [aria-pressed='true'] svg .folder-body {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
 }
-.task-info strong {
+.task-headline {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
   font-size: 13px;
-  font-weight: 600;
   line-height: 1.35;
+}
+.task-batch,
+.task-progress {
+  flex: none;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.task-title {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .task-info small {
   font-size: 12px;
@@ -1091,6 +1114,14 @@ nav [aria-pressed='true'] svg .folder-body {
   font-size: 12px;
   color: var(--muted);
   background: var(--color-apple-grey);
+}
+.task-guard-note {
+  margin: 0;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--color-system-blue);
 }
 .photo[data-busy='true'] {
   position: relative;
