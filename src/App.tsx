@@ -143,7 +143,7 @@ export default function App() {
     feed.current?.scrollTo(0, 0)
     read(false)
     tell('')
-    if (!tasks.failedTasks.length) warn('')
+    warn('')
   }, [directoryId, deferred, visit])
 
   useLayoutEffect(() => {
@@ -337,7 +337,7 @@ export default function App() {
       return done(false)
     }
     if (result.lockedWarning) tell(result.lockedWarning)
-    if (!coordinator.getSnapshot().failedTasks.length) warn('')
+    warn('')
     sort(undefined)
     select(undefined)
   }
@@ -356,6 +356,21 @@ export default function App() {
       return
     }
     warn('')
+    // Actively retried entries leave the current selection cleanly without triggering "已不可用".
+    if (result.submittedEntryIds.length > 0) {
+      const submitted = new Set(result.submittedEntryIds)
+      select((previous) => {
+        if (!previous) return previous
+        let removed = false
+        const next = new Map<number, PicGrabPhoto>()
+        for (const [id, photo] of previous) {
+          if (submitted.has(id)) removed = true
+          else next.set(id, photo)
+        }
+        if (!removed) return previous
+        return next.size ? next : undefined
+      })
+    }
     tell(result.lockedWarning ?? `已重新提交失败条目（批次 #${result.batchNo}）`)
   }
 
@@ -389,21 +404,38 @@ export default function App() {
     })
     if (!result.accepted) {
       tell(result.blockedReason)
+      return
     }
+    const undoneIds = new Set(
+      item.entries.map((e) => (e.kind === 'copy' ? e.createdEntryId : e.photo.entryId)),
+    )
+    select((previous) => {
+      if (!previous) return previous
+      let removed = false
+      const next = new Map<number, PicGrabPhoto>()
+      for (const [id, photo] of previous) {
+        if (undoneIds.has(id)) removed = true
+        else next.set(id, photo)
+      }
+      if (!removed) return previous
+      return next.size ? next : undefined
+    })
   }
 
   const message = notice === 'found' ? '找到 ' + state.photos.length + ' 张' : notice
   const incoming = lib.incoming
-  const failedBaseText = latestFailed
-    ? latestFailed.batch
-      ? `批次 #${latestFailed.batchNo}：成功 ${latestFailed.succeededCount} 张，失败 ${latestFailed.failed.length} 张`
-      : latestFailed.failed[0]?.message ?? '操作失败'
+  const displayedFailed = problem ? undefined : latestFailed
+  const displayedFailedConflict = displayedFailed ? latestFailedConflict : undefined
+  const failedBaseText = displayedFailed
+    ? displayedFailed.batch
+      ? `批次 #${displayedFailed.batchNo}：成功 ${displayedFailed.succeededCount} 张，失败 ${displayedFailed.failed.length} 张`
+      : displayedFailed.failed[0]?.message ?? '操作失败'
     : ''
   const failedDisplayText =
-    latestFailed && latestFailedConflict && latestFailedConflict.lockedCount > 0
-      ? latestFailedConflict.runnableCount > 0
-        ? `${failedBaseText}（${latestFailedConflict.lockedCount} 张暂被占用，可先重试 ${latestFailedConflict.runnableCount} 张）`
-        : `${failedBaseText}（${latestFailedConflict.lockReason ?? '正在处理中，完成后自动恢复'}）`
+    displayedFailed && displayedFailedConflict && displayedFailedConflict.lockedCount > 0
+      ? displayedFailedConflict.runnableCount > 0
+        ? `${failedBaseText}（${displayedFailedConflict.lockedCount} 张暂被占用，可先重试 ${displayedFailedConflict.runnableCount} 张）`
+        : `${failedBaseText}（${displayedFailedConflict.lockReason ?? '正在处理中，完成后自动恢复'}）`
       : failedBaseText
   const problemText = problem || failedDisplayText
   const showDock = !modal && (inbox || tab === 'folders') && (activeTasks.length > 0 || records.length > 0)
@@ -631,29 +663,34 @@ export default function App() {
             <button
               role="alert"
               onClick={() => {
-                warn('')
-                coordinator.dismissFailedTask()
+                if (problem) {
+                  warn('')
+                } else if (displayedFailed) {
+                  coordinator.dismissFailedTask(displayedFailed.id)
+                }
                 if (press === undefined && inbox) void lib.reconcileCurrentScope()
               }}
             >
               {problemText} · <span className="nowrap">重新选择 ×</span>
             </button>
-            {latestFailed && (
+            {displayedFailed && (
               <button
                 type="button"
                 className="retry-failed"
-                disabled={blocked || (latestFailedConflict != null && latestFailedConflict.runnableCount === 0)}
+                disabled={
+                  blocked || (displayedFailedConflict != null && displayedFailedConflict.runnableCount === 0)
+                }
                 title={
-                  latestFailedConflict && latestFailedConflict.runnableCount === 0
-                    ? latestFailedConflict.lockReason
+                  displayedFailedConflict && displayedFailedConflict.runnableCount === 0
+                    ? displayedFailedConflict.lockReason
                     : undefined
                 }
-                onClick={() => retryFailed(latestFailed.id)}
+                onClick={() => retryFailed(displayedFailed.id)}
               >
                 重试失败 (
-                {latestFailedConflict && latestFailedConflict.runnableCount > 0
-                  ? latestFailedConflict.runnableCount
-                  : latestFailed.failed.length}
+                {displayedFailedConflict && displayedFailedConflict.runnableCount > 0
+                  ? displayedFailedConflict.runnableCount
+                  : displayedFailed.failed.length}
                 )
               </button>
             )}

@@ -201,6 +201,7 @@ export type SubmitCommitResult =
       accepted: true
       taskId: number
       batchNo: number
+      submittedEntryIds: number[]
       lockedWarning?: string
       promise: Promise<CommitTaskOutcome>
     }
@@ -1173,7 +1174,14 @@ export class TaskCoordinator {
       : undefined
 
     const promise = this.runCommitTask(task, options)
-    return { accepted: true, taskId: id, batchNo, lockedWarning, promise }
+    return {
+      accepted: true,
+      taskId: id,
+      batchNo,
+      submittedEntryIds: runnable.map((p) => p.entryId),
+      lockedWarning,
+      promise,
+    }
   }
 
   private async runCommitTask(task: ActiveTask, options: SubmitCommitOptions): Promise<CommitTaskOutcome> {

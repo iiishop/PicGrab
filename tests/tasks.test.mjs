@@ -1324,3 +1324,59 @@ test('retrying failed batch while some or all entries are temporarily locked pre
   )
   assert.equal(transfers.size, 2)
 })
+
+test('dismissFailedTask(id) removes only the targeted failed batch and preserves unrelated older failed batches', async (t) => {
+  const { store, directories, dir, rootPhotos, TaskCoordinator } = await setupFixture(t)
+  const jia = dir('甲')
+  const bing = dir('丙')
+  const coord = new TaskCoordinator({ store, storage: null })
+
+  const origSort = store.sortPhoto.bind(store)
+  let failCount = 4
+  store.sortPhoto = async (opts) => {
+    if (failCount > 0) {
+      failCount--
+      throw new Error('写入暂缓')
+    }
+    return origSort(opts)
+  }
+
+  // Batch #1 fails on [p0, p2] -> 甲; Batch #2 fails on [p1, p3] -> 丙.
+  await coord.submitCommit({
+    photos: [rootPhotos[0], rootPhotos[2]],
+    choice: { folder: jia },
+    sourceScope: root,
+    sourcePath: '根目录',
+    directories,
+    batch: true,
+  }).promise
+  await coord.submitCommit({
+    photos: [rootPhotos[1], rootPhotos[3]],
+    choice: { folder: bing },
+    sourceScope: root,
+    sourcePath: '根目录',
+    directories,
+    batch: true,
+  }).promise
+
+  const before = coord.getSnapshot().failedTasks
+  assert.deepEqual(
+    before.map((f) => f.batchNo),
+    [2, 1],
+  )
+  // Dismiss ONLY batch #2 -> batch #1 must stay intact and retry cleanly with exact submittedEntryIds.
+  coord.dismissFailedTask(before[0].id)
+  const afterDismiss = coord.getSnapshot().failedTasks
+  assert.deepEqual(
+    afterDismiss.map((f) => f.batchNo),
+    [1],
+  )
+  const retry = coord.retryFailedTask(afterDismiss[0].id, directories)
+  assert.equal(retry.accepted, true)
+  assert.deepEqual(retry.submittedEntryIds, [rootPhotos[0].entryId, rootPhotos[2].entryId])
+  await retry.promise
+  assert.deepEqual(
+    (await store.listDirectoryPhotos({ directoryId: jia.id })).photos.map((p) => p.entryId).sort((a, b) => a - b),
+    [rootPhotos[0].entryId, rootPhotos[2].entryId].sort((a, b) => a - b),
+  )
+})

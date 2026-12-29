@@ -1211,6 +1211,62 @@ def exercise_locked_failed_retry_recovery(page, port: int):
     })""")
     assert res_b == {"jiaIds": [1, 3], "waiting": 2}, res_b
 
+    # Part C: Two unrelated failed batches (#1 -> 甲 with #2 copy lock, #3 -> 丙).
+    # Dismissing ONLY #3 MUST keep #1 intact and retryable after #2 finishes;
+    # and retrying auto-selected #3 MUST NOT flash a false "已不可用" toast!
+    for dismiss_third in (True, False):
+        seed_page(page, port, show_dot=False)
+        page.evaluate("""() => {
+            let fails = 0
+            const origSort = __store.sortPhoto.bind(__store)
+            const origCopy = __store.duplicatePhotoToRoot.bind(__store)
+            __store.sortPhoto = async o => {
+                if (++fails <= 4) throw new Error('写入暂缓')
+                return origSort(o)
+            }
+            __store.duplicatePhotoToRoot = async o => {
+                await new Promise(resolve => { window.__releaseCopyC = resolve })
+                return origCopy(o)
+            }
+        }""")
+        page.get_by_text("多选", exact=True).tap()
+        for i in range(2):
+            page.locator(".photo").nth(i).tap()
+        drag_selected_to_folder(page, session, "甲")
+        expect(page.locator(".retry-failed")).to_have_text("重试失败 (2)")
+        page.locator(".photo[aria-pressed=true]").last.tap()
+        drag_to_copy(page, session)
+        page.wait_for_function("!!window.__releaseCopyC")
+
+        page.get_by_text("多选", exact=True).tap()
+        for eid in (2, 4):
+            page.locator(f'.photo[data-entry="{eid}"]').tap()
+        drag_selected_to_folder(page, session, "丙")
+        expect(page.locator(".problem-bar")).to_contain_text("#3")
+
+        if dismiss_third:
+            # Dismissing #3 must reveal #1 without losing it!
+            page.locator(".problem-bar [role=alert]").tap()
+            expect(page.locator(".problem-bar")).to_contain_text("#1")
+        else:
+            # Retrying auto-selected #3 must NOT trigger a false "已不可用" toast and must reveal #1!
+            page.locator(".retry-failed").tap()
+            expect(page.locator(".problem-bar")).to_contain_text("#1")
+            expect(page.locator(".news")).not_to_contain_text("已不可用")
+
+        page.evaluate("window.__releaseCopyC()")
+        expect(page.locator(".task-activity")).to_have_count(0)
+        expect(page.locator(".retry-failed")).to_have_text("重试失败 (2)")
+        expect(page.locator(".retry-failed")).to_be_enabled()
+        page.locator(".retry-failed").tap()
+        expect(page.locator(".retry-failed")).to_have_count(0)
+        res_c = page.evaluate("""async () => ({
+            jiaIds: (await __store.listDirectoryPhotos({ directoryId: __dirs.jiaId })).photos.map(x => x.entryId).sort((a, b) => a - b),
+            waiting: (await __computer.transferStatus()).waiting,
+        })""")
+        expected_waiting = 2 if dismiss_third else 4
+        assert res_c == {"jiaIds": [1, 3], "waiting": expected_waiting}, (dismiss_third, res_c)
+
 
 if __name__ == "__main__":
     port = 5235
