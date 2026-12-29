@@ -29,7 +29,8 @@ import com.getcapacitor.annotation.PermissionCallback;
 public class ShaftWatcherPlugin extends Plugin {
     private static final Uri IMAGES = Media.EXTERNAL_CONTENT_URI;
     private static final String[] COLUMNS = { Media._ID, Media.OWNER_PACKAGE_NAME,
-            Media.RELATIVE_PATH, Media.DISPLAY_NAME, Media.IS_PENDING, Media.SIZE };
+            Media.RELATIVE_PATH, Media.DISPLAY_NAME, Media.IS_PENDING, Media.SIZE,
+            Media.WIDTH, Media.HEIGHT, Media.ORIENTATION };
 
     // Session mutations and queries run on Capacitor's serial plugin thread.
     private ContentObserver observer;
@@ -101,6 +102,9 @@ public class ShaftWatcherPlugin extends Plugin {
                         rows.getInt(4) != 0, rows.getLong(5))) {
                     JSObject event = new JSObject();
                     event.put("uri", ContentUris.withAppendedId(IMAGES, id).toString());
+                    boolean rotated = rows.getInt(8) % 180 != 0;
+                    event.put("width", rows.getInt(rotated ? 7 : 6));
+                    event.put("height", rows.getInt(rotated ? 6 : 7));
                     notifyListeners("shaftSaved", event);
                 }
             }
