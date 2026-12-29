@@ -21,6 +21,31 @@ final class Ledger {
             "excluded_at_ms INTEGER NOT NULL,PRIMARY KEY(media_id,theme_id)) WITHOUT ROWID",
         "CREATE TABLE transfers(media_id INTEGER PRIMARY KEY REFERENCES photos,uri TEXT NOT NULL,undo INTEGER NOT NULL)"
     };
+    // V1 IDs remain authoritative for exclusions (themes) and copies (subfolders).
+    // Every child also gets a theme identity. In themes, name/name_key are full paths.
+    static final String[] DIRECTORY_V2 = {
+        "ALTER TABLE themes ADD COLUMN subfolder_id INTEGER REFERENCES subfolders(id)",
+        "CREATE UNIQUE INDEX theme_folder ON themes(subfolder_id)",
+        "INSERT INTO themes(name,name_key,created_at_ms,subfolder_id) " +
+            "SELECT t.name||'/'||s.name,t.name_key||'/'||s.name_key,s.created_at_ms,s.id " +
+            "FROM subfolders s JOIN themes t ON t.id=s.theme_id ORDER BY s.id",
+        "CREATE TRIGGER register_child AFTER INSERT ON subfolders BEGIN " +
+            "INSERT INTO themes(name,name_key,created_at_ms,subfolder_id) " +
+            "SELECT name||'/'||NEW.name,name_key||'/'||NEW.name_key,NEW.created_at_ms,NEW.id " +
+            "FROM themes WHERE id=NEW.theme_id; END"
+    };
+    static final String THEMES = "SELECT t.id,COALESCE(s.name,t.name) AS name,t.name AS relativePath," +
+        "t.created_at_ms AS createdAtMs,s.theme_id AS parentId,t.subfolder_id AS subfolderId " +
+        "FROM themes t LEFT JOIN subfolders s ON t.subfolder_id=s.id ";
+    static final String PATH = "SELECT name AS relativePath FROM themes WHERE subfolder_id=?";
+
+    static String[] segments(String path) {
+        String[] parts = path.split("/", -1);
+        for (String part : parts)
+            if (!name(part).equals(part)) throw new IllegalArgumentException("目录首尾不能有空格");
+        return parts;
+    }
+
     static final String FOLDERS = "SELECT id,theme_id AS themeId,name,created_at_ms AS createdAtMs " +
         "FROM subfolders WHERE theme_id=? ORDER BY created_at_ms DESC,id DESC";
     static final String CONFIG = "UPDATE app_config SET initial_time_ms=?,last_scan_end_ms=?";

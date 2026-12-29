@@ -4,11 +4,17 @@ import type { Photo } from '../layout'
 
 export type { ScanDiagnostic, ScanDiagnosticSample } from '../diagnostic'
 
-export type Theme = { id: number; name: string; createdAtMs: number }
+type Entry = { id: number; name: string; createdAtMs: number }
+export type Theme = Entry & {
+  relativePath: string
+  parentId: number | null
+  /** V1 archive identity. Never substitute the theme ID. */
+  subfolderId: number | null
+}
 type ThemeId = { themeId: number }
 type FolderId = { subfolderId: number }
 type MediaId = { mediaId: number }
-export type Subfolder = Theme & ThemeId
+export type Subfolder = Entry & ThemeId
 export type SourcePhoto = Photo & MediaId & { displayName: string; addedAtMs: number }
 export type PicGrabPhoto = SourcePhoto & {
   discoveredAtMs: number
@@ -29,6 +35,7 @@ export interface PicGrabStore {
   bootstrap(): Promise<PicGrabState>
   initialize(options: { initialTimeMs: number }): Promise<PicGrabState>
   updateInitialTime(options: { newInitialTimeMs: number }): Promise<{ scanned: boolean; addedCount: number }>
+  importDirectories(options: { paths: string[] }): Promise<{ addedCount: number }>
   listThemes(): Promise<{ themes: Theme[] }>
   createTheme(options: { name: string }): Promise<Theme>
   setActiveTheme(options: ThemeId): Promise<void>
@@ -52,7 +59,7 @@ function minute(ms: number) {
   return ms - ms % 60000
 }
 
-export function directory(raw: string, siblings: Theme[]) {
+export function directory(raw: string, siblings: Pick<Entry, 'name'>[]) {
   const name = raw.trim()
   if (!name || /^\.|\.$|\.\.|[\p{Cc}\\/:*?"<>|]/u.test(name) || new TextEncoder().encode(name).length > 255)
     throw new Error('目录名称无效')
@@ -60,7 +67,7 @@ export function directory(raw: string, siblings: Theme[]) {
   return name
 }
 
-function newest(a: Theme, b: Theme) {
+function newest(a: Entry, b: Entry) {
   return b.createdAtMs - a.createdAtMs || b.id - a.id
 }
 
@@ -104,6 +111,18 @@ export function createMockPicGrabStore(sources: SourcePhoto[] = []) {
     if (!themes.some(item => item.id === id)) throw new Error('主题不存在')
   }
 
+  function add(parent: Theme | undefined, name: string) {
+    const createdAtMs = Date.now()
+    const folder = parent && { id: folders.length + 1, themeId: parent.id, name, createdAtMs }
+    if (folder) folders.push(folder)
+    const theme = {
+      id: themes.length + 1, name, createdAtMs, parentId: parent?.id ?? null,
+      subfolderId: folder?.id ?? null, relativePath: parent ? parent.relativePath + '/' + name : name,
+    }
+    themes.push(theme)
+    return theme
+  }
+
   function boot() {
     if (initial !== null) {
       const now = Date.now()
@@ -130,10 +149,26 @@ export function createMockPicGrabStore(sources: SourcePhoto[] = []) {
       return { scanned, addedCount }
     },
     async listThemes() { return { themes: [...themes].sort(newest) } },
+    async importDirectories({ paths }) {
+      const parsed = paths.map(path => path.split('/').map(part => {
+        if (directory(part, []) !== part) throw new Error('目录首尾不能有空格')
+        return part
+      }))
+      const index = new Map(themes.map(t => [t.relativePath.toLowerCase(), t]))
+      const before = index.size
+      for (const parts of parsed) {
+        let parent: Theme | undefined
+        let key = ''
+        for (const part of parts) {
+          key += (key ? '/' : '') + part.toLowerCase()
+          parent = index.get(key) ?? add(parent, part)
+          index.set(key, parent)
+        }
+      }
+      return { addedCount: index.size - before }
+    },
     async createTheme({ name }) {
-      const item = { id: themes.length + 1, name: directory(name, themes), createdAtMs: Date.now() }
-      themes.push(item)
-      return item
+      return add(undefined, directory(name, themes.filter(t => t.parentId === null)))
     },
     async setActiveTheme({ themeId }) { checkTheme(themeId); active = themeId },
     async listSubfolders({ themeId }) {
@@ -142,9 +177,8 @@ export function createMockPicGrabStore(sources: SourcePhoto[] = []) {
     async createSubfolder({ themeId, name }) {
       checkTheme(themeId)
       const siblings = folders.filter(item => item.themeId === themeId)
-      const item = { id: folders.length + 1, themeId, name: directory(name, siblings), createdAtMs: Date.now() }
-      folders.push(item)
-      return item
+      add(themes.find(t => t.id === themeId), directory(name, siblings))
+      return folders[folders.length - 1]
     },
     async listInboxPhotos(options) { return inbox(options?.themeId) },
     async listSubfolderPhotos({ subfolderId }) { return photos(row => row.assignedSubfolderId === subfolderId) },

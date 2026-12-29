@@ -176,7 +176,7 @@ export function TimeForm({
               {lib.state!.lastScanEndMs === null ? '—' : stamp(lib.state!.lastScanEndMs)}
             </p>
             <p>
-              归档根目录
+              手机副本目录
               <br />
               {root}
             </p>
@@ -230,7 +230,7 @@ export function TimeForm({
   )
 }
 
-export type Creation = { parent?: Theme; siblings: Theme[]; select?: boolean }
+export type Creation = { parent?: Theme; siblings: Pick<Theme, 'name'>[]; select?: boolean }
 export function Create({
   config,
   lib,
@@ -264,9 +264,13 @@ export function Create({
           e.preventDefault()
           void lib.run(async () => {
             const valid = directory(name, siblings)
-            const item = parent
-              ? await store.createSubfolder({ name: valid, themeId: parent.id })
-              : await store.createTheme({ name: valid })
+            if (parent) {
+              await store.createSubfolder({ name: valid, themeId: parent.id })
+              await lib.refresh()
+              close(true)
+              return
+            }
+            const item = await store.createTheme({ name: valid })
             if (select) {
               try {
                 await lib.choose(item)
@@ -283,8 +287,7 @@ export function Create({
       >
         <h1 id="create-title">{parent ? '在「' + parent.name + '」中新建文件夹' : '新建主题'}</h1>
         <p>
-          {root}
-          {parent && parent.name + '/'}
+          {parent ? parent.relativePath + '/' : '根目录 / '}{name.trim()}
         </p>
         <input
           autoFocus

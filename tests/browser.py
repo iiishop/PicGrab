@@ -227,6 +227,65 @@ def exercise(page):
     expect(page.locator(".sort-light, .departing")).to_have_count(0)
 
 
+def exercise_directories(page):
+    page.goto("http://127.0.0.1:5231")
+    expect(page.locator(".primary")).to_be_visible()
+    page.evaluate("""async () => {
+        const {picGrabStore:store} = await import('/src/native/picgrabPlugin.ts')
+        const paths = ['收藏/角色/甲/立绘','收藏/角色/乙/立绘']
+        await store.importDirectories({paths})
+        await store.importDirectories({paths})
+        window.fixture = store
+    }""")
+    page.locator(".primary").click()
+    page.locator(".selector").click()
+    for branch in ("甲", "乙"):
+        expect(page.get_by_text(f"收藏/角色/{branch}/立绘", exact=True)).to_have_count(1)
+    page.locator(".sheet").get_by_text("取消").click()
+    expect(page.locator(".sheet")).to_have_count(0)
+    page.get_by_role("button", name="文件夹", exact=True).click()
+    page.locator(".folder").click()
+    page.locator(".row").filter(has_text="角色").click()
+    page.locator(".row").filter(has_text="甲").click()
+    expect(page.locator(".directory-path")).to_have_text("收藏/角色/甲")
+    page.get_by_text("设为当前主题并分拣").click()
+    expect(page.locator(".selector")).to_contain_text("收藏/角色/甲")
+    page.evaluate("""() => {
+        const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="500" height="600"/>'
+        for (const mediaId of [71,72]) fixture.simulateSave({
+            mediaId, addedAtMs:Date.now(), width:500, height:600,
+            uri:'data:image/svg+xml,'+encodeURIComponent(svg), displayName:'test'+mediaId
+        })
+    }""")
+    expect(page.locator(".photo")).to_have_count(2)
+    page.context.set_offline(True)
+    for remaining in [1, 0]:
+        page.locator(".photo").first.click()
+        page.locator(".viewer").get_by_text("分拣").click()
+        page.locator(".safe .row").filter(has_text="立绘").click()
+        expect(page.locator(".panel").first.locator(".photo")).to_have_count(remaining)
+        expect(page.locator("aside")).to_contain_text("收藏/角色/甲 / 立绘")
+    page.locator("aside").get_by_text("撤销").click()
+    expect(page.locator(".panel").first.locator(".photo")).to_have_count(1)
+    page.get_by_role("button", name="文件夹", exact=True).click()
+    page.locator(".row").filter(has_text="立绘").click()
+    expect(page.locator(".directory-path")).to_have_text("收藏/角色/甲/立绘")
+    expect(page.locator(".photo:visible")).to_have_count(1)
+    page.locator(".photo:visible").click()
+    expect(page.locator(".viewer")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(page.locator(".viewer")).to_have_count(0)
+    page.get_by_text("＋ 新建文件夹").click()
+    expect(page.locator(".editor")).to_contain_text("收藏/角色/甲/立绘/")
+    page.locator(".editor input").fill("第五层")
+    page.locator(".editor .primary").click()
+    page.locator(".row").filter(has_text="第五层").click()
+    expect(page.locator(".directory-path")).to_have_text("收藏/角色/甲/立绘/第五层")
+    page.keyboard.press("Escape")
+    expect(page.locator(".directory-path")).to_have_text("收藏/角色/甲/立绘")
+    page.close()
+
+
 if __name__ == "__main__":
     server = subprocess.Popen(
         [
@@ -252,6 +311,9 @@ if __name__ == "__main__":
                     is_mobile=True,
                 )
             )
+            exercise_directories(browser.new_page(
+                viewport={"width": 412, "height": 915}, has_touch=True, is_mobile=True,
+            ))
             browser.close()
     finally:
         server.terminate()

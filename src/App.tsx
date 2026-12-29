@@ -82,7 +82,7 @@ export default function App() {
       else if (sheet) pick(false)
       else if (all) expand(false)
       else if (tab === 'transfer' && computerDraft !== undefined) setComputerDraft(undefined)
-      else if (tab === 'folders' && path) go(path.folder ? { theme: path.theme } : undefined)
+      else if (tab === 'folders' && path) go(path.parent)
       else if (!inbox) switchTab('inbox')
       else return
       e.preventDefault()
@@ -190,7 +190,7 @@ export default function App() {
               className="selector"
               onClick={() => pick(true)}
             >
-              <span>{theme?.name ?? (state.themes.length ? '选择主题' : '新建主题')}</span>
+              <span>{theme?.relativePath ?? (state.themes.length ? '选择主题' : '新建主题')}</span>
               <i style={{ transform: sheet ? 'rotate(180deg)' : 'none' }} aria-hidden="true">
                 <svg width="12" height="8" viewBox="0 0 12 8">
                   <path
@@ -331,8 +331,8 @@ export default function App() {
                 <img src={src(r.photo)} alt="" />
                 <span>
                   {r.folder
-                    ? '已归档到' + r.theme.name + ' / ' + r.folder.name
-                    : '已从' + r.theme.name + '隐藏'}
+                    ? '已归档到' + r.theme.relativePath + ' / ' + r.folder.name
+                    : '已从' + r.theme.relativePath + '隐藏'}
                 </span>
                 {!i && records.length > 1 && (
                   <button onClick={() => expand(!all)}>{records.length} 笔</button>
@@ -408,7 +408,7 @@ export default function App() {
                       }, warn)
                     }
                   >
-                    {t.name}
+                    {t.relativePath}
                     {theme?.id === t.id && ' ✓'}
                   </button>
                 ))}
@@ -416,7 +416,7 @@ export default function App() {
               <button
                 className="add primary"
                 disabled={busy}
-                onClick={() => create({ siblings: state.themes, select: true })}
+                onClick={() => create({ siblings: state.themes.filter((t) => t.parentId === null), select: true })}
               >
                 ＋ 新建主题
               </button>

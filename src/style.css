@@ -764,3 +764,7 @@ nav [aria-pressed='true'] svg rect {
 nav [aria-pressed='true'] svg .folder-body {
   fill: currentColor;
 }
+
+.directory-path {
+  overflow-wrap: anywhere;
+}

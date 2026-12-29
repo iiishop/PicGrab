@@ -19,7 +19,7 @@ npm run android
 
 在 Android 10 及以上，将 PicGrab 和 Shaft 放在同一个系统空间。点「开始扫描」并允许访问所有照片。以后冷启动会自动补扫，前台监听新图。设置里把初始时间调早会补扫差值，调晚不会清理已入库图片。
 
-选择或新建主题，长按图片后拖向文件夹，或松手再点选。向下只从当前主题隐藏。归档会把副本写入 `Pictures/PicGrab/<主题>/<文件夹>/` 并从所有主题的待分拣列表移除。两种操作均可在 3 秒内撤销，保留 Shaft 原图。文件夹页可新建主题、二级目录和查看已归档副本。空目录在首次归档时才实际落盘。
+选择或新建主题，长按图片后拖向文件夹，或松手再点选。向下只从当前主题隐藏。手机副本写入 `Pictures/PicGrab/<相对目录>/` 并从所有主题的待分拣列表移除。两种操作均可在 3 秒内撤销，保留 Shaft 原图。文件夹页可逐层新建、浏览并查看已归档副本。任一目录可设为主题，水滴对应其直接子目录。选择主题时显示完整相对路径。空目录在首次归档时才实际落盘。
 
 - 监听时查询系统图库中 `Pictures/` 根目录、`Pictures/ShaftImages*` 与 `DCIM/ShaftImages*` 下的元数据。来源放行空值（Android 14+ / 国产 ROM 隐藏第三方包名时）、`ceui.pixiv*`、`ceui.lisa.pixiv` 与 `com.vivo.xspace`，排除无关来源；`Pictures/` 根目录要求匹配 7–11 位 Pixiv 作品 ID 命名（排除 `IMG_`、`Screenshot_`、`mmexport` 等非作品图），尚未发布或大小为零的图片不会触发。
 - `src/useLibrary.ts` 在启动前订阅 `shaftSaved` 和 `watchFailed`，按媒体 ID 去重，以 Android SQLite 账本为准。图片通过 Capacitor 在本机读取，不上传。

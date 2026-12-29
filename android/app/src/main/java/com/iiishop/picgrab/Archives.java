@@ -95,9 +95,7 @@ final class Archives {
             if (folder.equals(photo.optString("assignedSubfolderId"))) return;
             throw new IllegalArgumentException("图片已归档");
         }
-        JSObject names = store.one("SELECT t.name AS theme,s.name AS folder FROM subfolders s " +
-                "JOIN themes t ON s.theme_id=t.id WHERE s.id=?", folder);
-        String path = ROOT + names.optString("theme") + "/" + names.optString("folder") + "/";
+        String path = ROOT + store.relativePath(folder) + "/";
         Uri source = Uri.parse(photo.optString("uri"));
         ContentValues values = new ContentValues();
         values.put(Media.RELATIVE_PATH, path);

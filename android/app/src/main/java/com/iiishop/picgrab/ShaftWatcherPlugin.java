@@ -246,6 +246,10 @@ public class ShaftWatcherPlugin extends Plugin {
         run(call, () -> new JSObject().put("themes", store.themes()));
     }
 
+    @PluginMethod public void importDirectories(PluginCall call) {
+        run(call, () -> new JSObject().put("addedCount", store.importDirectories(call.getArray("paths"))));
+    }
+
     @PluginMethod public void createTheme(PluginCall call) {
         run(call, () -> store.create(null, call.getString("name")));
     }
