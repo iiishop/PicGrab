@@ -1101,6 +1101,117 @@ def exercise_superseded_retry_and_selection_stability(page, port: int):
     expect(page.locator(".news")).to_have_count(0)
 
 
+def exercise_locked_failed_retry_recovery(page, port: int):
+    """Browser E2E regression for Sentinel round-4:
+    1) Partial copy lock during retry (via simulated sortPhotos bridge): retries unlocked item immediately,
+       preserves locked item in failedTasks, auto-recovers retry button after copy settles -> both original entries in 甲, waiting=2.
+    2) Full copy lock during retry: disables retry with live lock reason, auto-recovers after copy settles -> both archived, waiting=2.
+    """
+    def drag_to_copy(p, sess):
+        p.locator(".scroll").first.evaluate("e => e.scrollTop = 0")
+        p.wait_for_timeout(80)
+        box = p.locator(".photo[aria-pressed=true]").first.bounding_box()
+        cx, cy = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+        sess.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": cx, "y": cy}]})
+        expect(p.locator(".safe")).to_be_visible()
+        p.wait_for_timeout(320)
+        drop = p.locator(".top-zone.copy").bounding_box()
+        tx, ty = drop["x"] + drop["width"] / 2, drop["y"] + drop["height"] / 2
+        for step in range(1, 11):
+            sess.send(
+                "Input.dispatchTouchEvent",
+                {"type": "touchMove", "touchPoints": [{"x": cx + (tx - cx) * step / 10, "y": cy + (ty - cy) * step / 10}]},
+            )
+        expect(p.locator(".top-zone.copy.hit")).to_be_visible()
+        sess.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+
+    # Part A: Partial lock with simulated sortPhotos bridge.
+    seed_page(page, port, show_dot=False)
+    session = page.context.new_cdp_session(page)
+    page.evaluate("""() => {
+        let fails = 0
+        const origSort = __store.sortPhoto.bind(__store)
+        const origCopy = __store.duplicatePhotoToRoot.bind(__store)
+        __store.sortPhoto = async o => {
+            if (++fails <= 2) throw new Error('写入暂缓')
+            return origSort(o)
+        }
+        __store.sortPhotos = async ({ entryIds, targetDirectoryId, viaDirectoryId }) => {
+            const results = []
+            for (const entryId of entryIds) {
+                try {
+                    results.push({ entryId, move: await __store.sortPhoto({ entryId, targetDirectoryId, viaDirectoryId }) })
+                } catch {
+                    results.push({ entryId, error: { code: 'STORAGE', message: '写入暂缓' } })
+                }
+            }
+            return { results }
+        }
+        __store.duplicatePhotoToRoot = async o => {
+            await new Promise(resolve => { window.__releaseCopy = resolve })
+            return origCopy(o)
+        }
+    }""")
+    page.get_by_text("多选", exact=True).tap()
+    for i in range(2):
+        page.locator(".photo").nth(i).tap()
+    drag_selected_to_folder(page, session, "甲")
+    expect(page.locator(".retry-failed")).to_have_text("重试失败 (2)")
+    page.locator(".photo[aria-pressed=true]").last.tap()
+    drag_to_copy(page, session)
+    page.wait_for_function("!!window.__releaseCopy")
+    expect(page.locator(".retry-failed")).to_be_enabled()
+    expect(page.locator(".retry-failed")).to_have_text("重试失败 (1)")
+    page.locator(".retry-failed").tap()
+    expect(page.locator(".retry-failed")).to_be_disabled()
+    page.evaluate("window.__releaseCopy()")
+    expect(page.locator(".task-activity")).to_have_count(0)
+    expect(page.locator(".retry-failed")).to_be_enabled()
+    page.locator(".retry-failed").tap()
+    expect(page.locator(".retry-failed")).to_have_count(0)
+    res_a = page.evaluate("""async () => ({
+        jiaIds: (await __store.listDirectoryPhotos({ directoryId: __dirs.jiaId })).photos.map(x => x.entryId).sort((a, b) => a - b),
+        waiting: (await __computer.transferStatus()).waiting,
+    })""")
+    assert res_a == {"jiaIds": [1, 3], "waiting": 2}, res_a
+
+    # Part B: Full lock -> disabled with live lock reason, auto-recovers after copy completes.
+    seed_page(page, port, show_dot=False)
+    page.evaluate("""() => {
+        let fails = 0
+        const origSort = __store.sortPhoto.bind(__store)
+        const origCopy = __store.duplicatePhotoToRoot.bind(__store)
+        __store.sortPhoto = async o => {
+            if (++fails <= 2) throw new Error('写入暂缓')
+            return origSort(o)
+        }
+        __store.duplicatePhotoToRoot = async o => {
+            if (!window.__releaseCopyAll) await new Promise(resolve => { window.__releaseCopyAll = resolve })
+            return origCopy(o)
+        }
+    }""")
+    page.get_by_text("多选", exact=True).tap()
+    for i in range(2):
+        page.locator(".photo").nth(i).tap()
+    drag_selected_to_folder(page, session, "甲")
+    expect(page.locator(".retry-failed")).to_have_text("重试失败 (2)")
+    drag_to_copy(page, session)
+    page.wait_for_function("!!window.__releaseCopyAll")
+    expect(page.locator(".retry-failed")).to_be_disabled()
+    expect(page.locator(".problem-bar")).to_contain_text("正在复制到根目录，完成后自动恢复")
+    page.evaluate("window.__releaseCopyAll()")
+    expect(page.locator(".task-activity")).to_have_count(0)
+    expect(page.locator(".retry-failed")).to_be_enabled()
+    expect(page.locator(".problem-bar")).not_to_contain_text("正在复制到根目录")
+    page.locator(".retry-failed").tap()
+    expect(page.locator(".retry-failed")).to_have_count(0)
+    res_b = page.evaluate("""async () => ({
+        jiaIds: (await __store.listDirectoryPhotos({ directoryId: __dirs.jiaId })).photos.map(x => x.entryId).sort((a, b) => a - b),
+        waiting: (await __computer.transferStatus()).waiting,
+    })""")
+    assert res_b == {"jiaIds": [1, 3], "waiting": 2}, res_b
+
+
 if __name__ == "__main__":
     port = 5235
     server = subprocess.Popen(
@@ -1154,6 +1265,7 @@ if __name__ == "__main__":
                     exercise_mid_batch_stay_on_source,
                     exercise_same_photo_superseded_and_returned,
                     exercise_superseded_retry_and_selection_stability,
+                    exercise_locked_failed_retry_recovery,
                     exercise_conflict_and_recovery,
                     exercise_partial_failure_and_retry,
                     exercise_background_and_restart,

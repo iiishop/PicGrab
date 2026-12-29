@@ -74,6 +74,11 @@ export default function App() {
   const records = tasks.receipts
   const activeTasks = tasks.activeTasks
   const latestFailed = tasks.failedTasks[0]
+  const latestFailedConflict = latestFailed ? coordinator.getFailedTaskConflict(latestFailed) : undefined
+
+  useEffect(() => {
+    if (!activeTasks.length && notice.includes('完成后自动恢复')) tell('')
+  }, [activeTasks.length, notice])
 
   function moveFolder(move: FolderMove) {
     ask(undefined)
@@ -346,11 +351,12 @@ export default function App() {
       (outcome) => handleCommitSettled(outcome, version),
     )
     if (!result.accepted) {
-      warn(result.blockedReason)
+      if (result.lockedCount > 0) tell(result.blockedReason)
+      else warn(result.blockedReason)
       return
     }
     warn('')
-    tell(`已重新提交失败条目（批次 #${result.batchNo}）`)
+    tell(result.lockedWarning ?? `已重新提交失败条目（批次 #${result.batchNo}）`)
   }
 
   function undo(item: CompletedReceipt) {
@@ -388,13 +394,18 @@ export default function App() {
 
   const message = notice === 'found' ? '找到 ' + state.photos.length + ' 张' : notice
   const incoming = lib.incoming
-  const problemText =
-    problem ||
-    (latestFailed
-      ? latestFailed.batch
-        ? `批次 #${latestFailed.batchNo}：成功 ${latestFailed.succeededCount} 张，失败 ${latestFailed.failed.length} 张`
-        : latestFailed.failed[0]?.message ?? '操作失败'
-      : '')
+  const failedBaseText = latestFailed
+    ? latestFailed.batch
+      ? `批次 #${latestFailed.batchNo}：成功 ${latestFailed.succeededCount} 张，失败 ${latestFailed.failed.length} 张`
+      : latestFailed.failed[0]?.message ?? '操作失败'
+    : ''
+  const failedDisplayText =
+    latestFailed && latestFailedConflict && latestFailedConflict.lockedCount > 0
+      ? latestFailedConflict.runnableCount > 0
+        ? `${failedBaseText}（${latestFailedConflict.lockedCount} 张暂被占用，可先重试 ${latestFailedConflict.runnableCount} 张）`
+        : `${failedBaseText}（${latestFailedConflict.lockReason ?? '正在处理中，完成后自动恢复'}）`
+      : failedBaseText
+  const problemText = problem || failedDisplayText
   const showDock = !modal && (inbox || tab === 'folders') && (activeTasks.length > 0 || records.length > 0)
 
   return (
@@ -631,10 +642,19 @@ export default function App() {
               <button
                 type="button"
                 className="retry-failed"
-                disabled={blocked}
+                disabled={blocked || (latestFailedConflict != null && latestFailedConflict.runnableCount === 0)}
+                title={
+                  latestFailedConflict && latestFailedConflict.runnableCount === 0
+                    ? latestFailedConflict.lockReason
+                    : undefined
+                }
                 onClick={() => retryFailed(latestFailed.id)}
               >
-                重试失败 ({latestFailed.failed.length})
+                重试失败 (
+                {latestFailedConflict && latestFailedConflict.runnableCount > 0
+                  ? latestFailedConflict.runnableCount
+                  : latestFailed.failed.length}
+                )
               </button>
             )}
           </div>

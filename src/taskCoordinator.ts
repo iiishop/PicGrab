@@ -648,6 +648,27 @@ export class TaskCoordinator {
     return undefined
   }
 
+  getFailedTaskConflict(item: FailedTask): {
+    runnableCount: number
+    lockedCount: number
+    lockReason?: string
+  } {
+    let runnableCount = 0
+    let lockedCount = 0
+    let lockReason: string | undefined
+    for (const f of item.failed) {
+      if (this.isEntrySuperseded(f.photo.entryId, item.opSeq)) continue
+      const lock = this.getEntryLock(f.photo.entryId)
+      if (lock) {
+        lockedCount++
+        if (!lockReason) lockReason = lock.reason
+      } else {
+        runnableCount++
+      }
+    }
+    return { runnableCount, lockedCount, lockReason }
+  }
+
   explainActiveTaskUndoProtection(taskId: number): string | undefined {
     const task = this.activeTasks.find((t) => t.id === taskId)
     if (!task) return undefined
@@ -1308,22 +1329,64 @@ export class TaskCoordinator {
     if (!item) {
       return { accepted: false, blockedReason: '没有可重试的失败条目', lockedCount: 0 }
     }
-    this.failedTasks = this.failedTasks.filter((f) => f.id !== failedTaskId)
-    const validFailed = item.failed.filter((f) => !this.isEntrySuperseded(f.photo.entryId, item.opSeq))
-    this.emit()
-    if (!validFailed.length) {
+    const runnableFailed: FailedTask['failed'] = []
+    const lockedFailed: FailedTask['failed'] = []
+    let firstLockReason: string | undefined
+    for (const f of item.failed) {
+      if (this.isEntrySuperseded(f.photo.entryId, item.opSeq)) continue
+      const lock = this.getEntryLock(f.photo.entryId)
+      if (lock) {
+        lockedFailed.push(f)
+        if (!firstLockReason) firstLockReason = lock.reason
+      } else {
+        runnableFailed.push(f)
+      }
+    }
+    if (!runnableFailed.length && !lockedFailed.length) {
+      this.failedTasks = this.failedTasks.filter((f) => f.id !== failedTaskId)
+      this.emit()
       return { accepted: false, blockedReason: '相关图片已被新操作更新，无需重试', lockedCount: 0 }
     }
-    return this.submitCommit({
-      photos: validFailed.map((f) => f.photo),
+    if (!runnableFailed.length) {
+      // Preserve temporarily locked valid failures so retry recovers automatically once the lock clears.
+      if (lockedFailed.length !== item.failed.length) {
+        this.failedTasks = this.failedTasks.map((f) =>
+          f.id === failedTaskId ? { ...f, failed: lockedFailed } : f,
+        )
+        this.emit()
+      }
+      return {
+        accepted: false,
+        blockedReason: firstLockReason ?? '图片正在处理中，完成后自动恢复',
+        lockedCount: lockedFailed.length,
+      }
+    }
+    if (lockedFailed.length > 0) {
+      this.failedTasks = this.failedTasks.map((f) =>
+        f.id === failedTaskId ? { ...f, failed: lockedFailed } : f,
+      )
+    } else {
+      this.failedTasks = this.failedTasks.filter((f) => f.id !== failedTaskId)
+    }
+    this.emit()
+    const result = this.submitCommit({
+      photos: runnableFailed.map((f) => f.photo),
       choice: item.choice,
       sourceScope: item.sourceScope,
       sourcePath: item.sourcePath,
       directories,
-      batch: item.batch || validFailed.length > 1,
+      batch: item.batch || runnableFailed.length > 1,
       retryOfBatchNo: item.batchNo,
       onSettled,
     })
+    if (result.accepted && lockedFailed.length > 0) {
+      const reason = firstLockReason ?? '图片正在处理中，完成后自动恢复'
+      return {
+        ...result,
+        lockedWarning: `${lockedFailed.length} 张暂被占用已保留待重试（${reason}），其余 ${runnableFailed.length} 张已重新提交`,
+      }
+    }
+    return result
   }
 
   submitUndo(

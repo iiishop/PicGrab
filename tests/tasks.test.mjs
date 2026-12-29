@@ -1234,3 +1234,93 @@ test('hydrated interrupted journal survives concurrent new task while startup re
   readGate.resolve()
   await r1
 })
+
+test('retrying failed batch while some or all entries are temporarily locked preserves locked entries and recovers automatically on unlock', async (t) => {
+  const { store, directories, dir, rootPhotos, transfers, TaskCoordinator } = await setupFixture(t)
+  const jia = dir('甲')
+  const coord = new TaskCoordinator({ store, storage: null })
+  const pair = [rootPhotos[0], rootPhotos[2]]
+
+  // Fail both entries initially via simulated sortPhotos bridge.
+  let failLeft = 2
+  const origSort = store.sortPhoto.bind(store)
+  store.sortPhotos = async ({ entryIds, targetDirectoryId, viaDirectoryId }) => {
+    const results = []
+    for (const entryId of entryIds) {
+      if (failLeft > 0) {
+        failLeft--
+        results.push({ entryId, error: { code: 'STORAGE', message: '写入暂缓' } })
+      } else {
+        results.push({ entryId, move: await origSort({ entryId, targetDirectoryId, viaDirectoryId }) })
+      }
+    }
+    return { results }
+  }
+  await coord.submitCommit({
+    photos: pair,
+    choice: { folder: jia },
+    sourceScope: root,
+    sourcePath: '根目录',
+    directories,
+    batch: true,
+  }).promise
+  assert.equal(coord.getSnapshot().failedTasks.length, 1)
+  assert.equal(coord.getSnapshot().failedTasks[0].failed.length, 2)
+
+  // Temporarily lock ONLY pair[0] with an in-flight copy-to-root.
+  const copyGate = deferredPromise()
+  const origCopy = store.duplicatePhotoToRoot.bind(store)
+  store.duplicatePhotoToRoot = async (opts) => {
+    await copyGate.promise
+    return origCopy(opts)
+  }
+  const copySub = coord.submitCommit({
+    photos: [pair[0]],
+    choice: { action: 'copy' },
+    sourceScope: root,
+    sourcePath: '根目录',
+    directories,
+    batch: false,
+  })
+  const failedItem = coord.getSnapshot().failedTasks[0]
+  assert.deepEqual(
+    {
+      runnable: coord.getFailedTaskConflict(failedItem).runnableCount,
+      locked: coord.getFailedTaskConflict(failedItem).lockedCount,
+    },
+    { runnable: 1, locked: 1 },
+  )
+
+  // Partial retry submits pair[1] immediately, reports lockedWarning, and keeps pair[0] in failedTasks!
+  const partialRetry = coord.retryFailedTask(failedItem.id, directories)
+  assert.equal(partialRetry.accepted, true)
+  assert.match(partialRetry.lockedWarning ?? '', /暂被占用已保留待重试/)
+  await partialRetry.promise
+  assert.equal(coord.getSnapshot().failedTasks.length, 1)
+  assert.deepEqual(
+    coord.getSnapshot().failedTasks[0].failed.map((f) => f.photo.entryId),
+    [pair[0].entryId],
+  )
+
+  // Retrying while ALL remaining failed entries are locked keeps failedTasks intact and returns lockedCount=1.
+  const blockedRetry = coord.retryFailedTask(coord.getSnapshot().failedTasks[0].id, directories)
+  assert.equal(blockedRetry.accepted, false)
+  assert.equal(blockedRetry.lockedCount, 1)
+  assert.equal(coord.getSnapshot().failedTasks.length, 1)
+
+  // Once copy finishes, lock clears automatically and retrying archives original pair[0] without touching the new copy.
+  copyGate.resolve()
+  await copySub.promise
+  const remaining = coord.getSnapshot().failedTasks[0]
+  assert.equal(coord.getFailedTaskConflict(remaining).lockedCount, 0)
+  assert.equal(coord.getFailedTaskConflict(remaining).runnableCount, 1)
+  const finalRetry = coord.retryFailedTask(remaining.id, directories)
+  assert.equal(finalRetry.accepted, true)
+  await finalRetry.promise
+  assert.equal(coord.getSnapshot().failedTasks.length, 0)
+  assert.deepEqual(
+    (await store.listDirectoryPhotos({ directoryId: jia.id })).photos.map((p) => p.entryId).sort((a, b) => a - b),
+    [pair[0].entryId, pair[1].entryId].sort((a, b) => a - b),
+  )
+  assert.equal(transfers.size, 2)
+})
