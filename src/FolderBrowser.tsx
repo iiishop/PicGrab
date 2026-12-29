@@ -6,10 +6,22 @@ import { rank } from './targets'
 type Level = { id: number | null; query: string; top: number }
 const root: Level = { id: null, query: '', top: 0 }
 
-export function FolderBrowser({ directories, active, busy, open, ref }: {
+export function FolderBrowser({
+  directories,
+  active,
+  busy,
+  processing,
+  pendingTotal,
+  pendingByDirectory,
+  open,
+  ref,
+}: {
   directories: Directory[]
   active: boolean
   busy: boolean
+  processing?: boolean
+  pendingTotal?: number
+  pendingByDirectory?: ReadonlyMap<number, number>
   open: (id: number) => void
   ref: Ref<{ back: () => boolean }>
 }) {
@@ -55,6 +67,11 @@ export function FolderBrowser({ directories, active, busy, open, ref }: {
       <header>
         {history.length > 0 && <button onClick={back}>‹ 返回</button>}
         <h1>{query ? '搜索结果' : parent?.relativePath ?? '文件夹'}</h1>
+        {processing && (
+          <small role="status" className="processing-status">
+            正在处理{pendingTotal ? ` · 剩 ${pendingTotal} 张` : '…'}
+          </small>
+        )}
         <small aria-live="polite">{results.length} 个文件夹</small>
       </header>
       <div className="directory-search">
@@ -69,14 +86,19 @@ export function FolderBrowser({ directories, active, busy, open, ref }: {
         {level.query && <button onClick={back}>取消</button>}
       </div>
       <div className="directory-list" ref={list}>
-        {results.map(d => (
+        {results.map(d => {
+          const pending = pendingByDirectory?.get(d.id) ?? 0
+          return (
           <div key={d.id} className="directory-item">
             <button onClick={() => open(d.id)} disabled={busy}>
               <FolderIcon />
               <span>{d.name}
                 {query && <small>{d.parentId === null ? '根目录' : d.relativePath.slice(0, -d.name.length - 1)}</small>}
               </span>
-              <small>{d.photoCount} 张</small>
+              <small>
+                {d.photoCount} 张
+                {pending > 0 && <em className="folder-pending"> · +{pending} 处理中</em>}
+              </small>
             </button>
             {children.has(d.id) && (
               <button onClick={() => browse(d.id)} aria-label={'浏览 ' + d.relativePath + ' 的子目录'}>
@@ -84,7 +106,8 @@ export function FolderBrowser({ directories, active, busy, open, ref }: {
               </button>
             )}
           </div>
-        ))}
+          )
+        })}
         {!results.length && <p className="tip">{query ? '没有匹配的文件夹' : '暂无文件夹，可在分拣页新建'}</p>}
       </div>
     </div>

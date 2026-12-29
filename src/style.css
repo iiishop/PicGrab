@@ -931,3 +931,183 @@ nav [aria-pressed='true'] svg .folder-body {
 .directory-browser header small {
   white-space: nowrap;
 }
+
+/* DEA-1005: background task activity, batch receipt metadata & local entry protection */
+.processing-status {
+  white-space: nowrap;
+  color: var(--color-system-blue);
+  font-weight: 500;
+}
+.folder-pending {
+  font-style: normal;
+  color: var(--color-system-blue);
+  font-weight: 500;
+  margin-left: 2px;
+}
+.problem-bar,
+.recovery-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 16px;
+  background: var(--color-card-white);
+  border-bottom: 1px solid var(--line);
+  flex: none;
+}
+.problem-bar [role='alert'] {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  min-height: 40px;
+}
+.problem-bar .retry-failed,
+.recovery-bar button {
+  flex: none;
+  min-height: 36px;
+  padding: 0 14px;
+  font-size: 13px;
+  background: #e6f1ff;
+  color: var(--color-system-blue);
+}
+.recovery-bar {
+  font-size: 13px;
+  color: var(--text);
+}
+.recovery-bar span {
+  flex: 1;
+  min-width: 0;
+}
+.activity-dock {
+  position: absolute;
+  bottom: 74px;
+  left: 16px;
+  right: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+  z-index: 6;
+}
+.activity-dock > * {
+  pointer-events: auto;
+}
+.activity-dock aside {
+  position: static;
+  max-height: 32vh;
+  overflow: auto;
+}
+.activity-dock aside > div > img,
+.activity-dock aside > div > svg {
+  flex: none;
+}
+.receipt-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  text-align: left;
+  gap: 2px;
+}
+.receipt-body strong {
+  display: block;
+  max-width: 100%;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.receipt-meta,
+.task-info strong,
+.task-info small {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.receipt-meta {
+  font-size: 12px;
+  line-height: 1.35;
+}
+.task-activity {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 24vh;
+  overflow: auto;
+}
+.task-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: rgb(255 255 255 / 95%);
+  backdrop-filter: blur(12px);
+  min-height: 54px;
+  padding: 8px 14px;
+  border-radius: 20px;
+  box-shadow: var(--surface);
+  border: 1px solid rgb(0 113 227 / 18%);
+}
+.task-thumbs {
+  display: flex;
+  align-items: center;
+  flex: none;
+}
+.task-thumbs img {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  object-fit: cover;
+  border: 1.5px solid white;
+  background: var(--color-apple-grey);
+}
+.task-thumbs img + img {
+  margin-left: -10px;
+}
+.task-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.task-info strong {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.task-info small {
+  font-size: 12px;
+  line-height: 1.35;
+}
+.task-guard {
+  flex: none;
+  min-height: 34px;
+  min-width: 56px;
+  padding: 0 10px;
+  font-size: 12px;
+  color: var(--muted);
+  background: var(--color-apple-grey);
+}
+.photo[data-busy='true'] {
+  position: relative;
+}
+.photo[data-busy='true'] img {
+  opacity: 0.72;
+}
+.busy-tag {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgb(29 29 31 / 78%);
+  color: white;
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
+  pointer-events: none;
+}

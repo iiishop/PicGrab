@@ -1,14 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
-import { picGrabStore as store, type PicGrabState, type PicGrabPhoto } from './native/picgrabPlugin'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import type { BatchReceipt, Scope } from './batch'
+import { picGrabStore as store, type Directory, type PicGrabState } from './native/picgrabPlugin'
+import { errorReason, sameScope, TaskCoordinator } from './taskCoordinator'
 
-export function reason(error: unknown) {
-  const { code, message } = (error ?? {}) as { code?: string; message?: string }
-  if (code === 'PERMISSION') return '请在系统设置中允许访问所有照片，再重试'
-  if (code === 'STORAGE') return '请检查照片权限和可用空间，再重试'
-  return message || '操作失败，请重试'
-}
+export const reason = errorReason
 
-type Scope = { directoryId: number | null; deferred: boolean }
 const root: Scope = { directoryId: null, deferred: false }
 
 async function readPhotos({ directoryId, deferred }: Scope) {
@@ -19,106 +15,264 @@ async function readPhotos({ directoryId, deferred }: Scope) {
   return { deferredCount, photos: deferred ? photos.filter((p) => p.deferredAtMs != null) : photos }
 }
 
-export function useLibrary(hold: boolean, reading: boolean) {
-  const [state, set] = useState<PicGrabState>()
-  const [scope, enter] = useState(root)
+function receiptDepartsScope(receipt: BatchReceipt, scope: Scope): number | null {
+  switch (receipt.kind) {
+    case 'move':
+      return receipt.move.toDirectoryId === scope.directoryId && !scope.deferred
+        ? receipt.photo.entryId
+        : null
+    case 'copy':
+      return scope.directoryId === null && !scope.deferred ? receipt.createdEntryId : null
+    case 'defer':
+      return scope.directoryId === null && scope.deferred ? receipt.photo.entryId : null
+    case 'restore':
+      return scope.directoryId === null && !scope.deferred ? receipt.photo.entryId : null
+    case 'delete':
+      return null
+  }
+}
+
+export function useLibrary(hold: boolean, reading: boolean, reducedMotion = false) {
+  const [rawState, setRaw] = useState<PicGrabState>()
+  const [scope, setScopeState] = useState<Scope>(root)
+  const scopeRef = useRef<Scope>(root)
   const [stopped, stop] = useState(false)
   const [busy, working] = useState(false)
   const [error, report] = useState('')
   const [events, notify] = useState(0)
   const [incoming, announce] = useState(0)
-  const locked = useRef(false),
-    failed = useRef(false),
-    generation = useRef(0)
+
+  const structLocked = useRef(false)
+  const failed = useRef(false)
+  const navSeq = useRef(0)
+  const navPending = useRef(false)
+  const reconcileAfterNav = useRef(false)
+  const readSeq = useRef(0)
+  const dirSeq = useRef(0)
   const subscribed = useRef(false)
   const dirty = useRef<symbol | null>(null)
-  const ready = state?.initialTimeMs != null
-  // All writes share one synchronous lock. Refresh errors never replay the write.
-  async function run(task: () => Promise<unknown>, onError: (message: string) => void = report) {
-    if (locked.current) return
-    locked.current = true
-    generation.current++
-    working(true)
-    try {
-      await task()
-    } catch (e) {
-      if ((e as { code?: string }).code === 'PERMISSION' && ready) fail()
-      onError(reason(e))
-    } finally {
-      locked.current = false
-      working(false)
-      if (dirty.current) notify((n) => n + 1)
-    }
+  const ready = rawState?.initialTimeMs != null
+  const readyRef = useRef(false)
+  readyRef.current = ready
+
+  function setScope(next: Scope) {
+    scopeRef.current = next
+    setScopeState(next)
   }
-  // One FIFO owns the current scope until it drains. Gestures may append work
-  // while a native write or a final read is in flight.
-  const queue = useRef<(() => Promise<void>)[] | null>(null)
-  const [processing, setProcessing] = useState(false)
-  function enqueue(task: () => Promise<void>, onError: (message: string) => void) {
-    if (failed.current || (locked.current && !queue.current)) return false
-    generation.current++
-    if (queue.current) {
-      queue.current.push(task)
-    } else {
-      const pending = [task]
-      queue.current = pending
-      setProcessing(true)
-      void run(async () => {
-        try {
-          do {
-            while (pending.length && !failed.current) {
-              const next = pending.shift()!
-              try {
-                await next()
-              } catch (e) {
-                if ((e as { code?: string }).code === 'PERMISSION') throw e
-                onError(reason(e))
-              }
-            }
-            if (!failed.current) await refresh()
-          } while (pending.length && !failed.current)
-        } finally {
-          queue.current = null
-          setProcessing(false)
-        }
-      }, onError)
-    }
-    return true
-  }
+
   function fail() {
     failed.current = true
-    generation.current++
+    navSeq.current++
+    navPending.current = false
+    reconcileAfterNav.current = false
+    readSeq.current++
+    dirSeq.current++
     dirty.current = null
     announce(0)
     stop(true)
   }
-  async function refresh(next = scope) {
-    const token = generation.current
+
+  // Lightweight metadata-only reconciliation so background commits update folder counts
+  // without perturbing the current gallery's photo array reference.
+  async function reconcileDirectoriesOnly() {
+    if (failed.current || !readyRef.current) return
+    const token = ++dirSeq.current
     try {
-      const [{ directories }, result] = await Promise.all([store.listDirectories(), readPhotos(next)])
-      if (token !== generation.current || failed.current) return
-      enter(next)
-      set((old) => old && { ...old, directories, ...result })
-      announce(0)
+      const { directories } = await store.listDirectories()
+      if (token !== dirSeq.current || failed.current) return
+      setRaw((old) => (old ? { ...old, directories } : old))
+    } catch {
+      // Directory count refresh is best-effort; full reconcile runs on settle.
+    }
+  }
+
+  // Reconcile the user's CURRENT scope without changing navigation, scroll, or selection.
+  async function reconcileCurrentScope(options?: { allowInsert?: boolean }) {
+    if (failed.current || !readyRef.current) return
+    if (navPending.current) {
+      reconcileAfterNav.current = true
+      return
+    }
+    const targetScope = scopeRef.current
+    const nToken = navSeq.current
+    const rToken = ++readSeq.current
+    const dToken = ++dirSeq.current
+    try {
+      const [{ directories }, result] = await Promise.all([
+        store.listDirectories(),
+        readPhotos(targetScope),
+      ])
+      if (nToken !== navSeq.current || rToken !== readSeq.current || failed.current) return
+      setRaw((old) => {
+        if (!old) return old
+        if (options?.allowInsert === false) {
+          const shown = new Set(old.photos.map((p) => p.entryId))
+          const visible = result.photos.filter((p) => shown.has(p.entryId))
+          announce(result.photos.length - visible.length)
+          return {
+            ...old,
+            directories: dToken === dirSeq.current ? directories : old.directories,
+            deferredCount: result.deferredCount,
+            photos: visible,
+          }
+        }
+        announce(0)
+        return {
+          ...old,
+          directories: dToken === dirSeq.current ? directories : old.directories,
+          ...result,
+        }
+      })
       report('')
       return directories
     } catch (e) {
-      if (token !== generation.current) return
+      if (nToken !== navSeq.current || rToken !== readSeq.current) return
       if ((e as { code?: string }).code === 'PERMISSION') fail()
       report(reason(e))
     }
   }
+
+  const coordinatorRef = useRef<TaskCoordinator | null>(null)
+  if (!coordinatorRef.current) {
+    coordinatorRef.current = new TaskCoordinator({
+      store,
+      ttlMs: reducedMotion ? 3100 : 3500,
+      callbacks: {
+        onCommitEntry: (task) => {
+          const current = scopeRef.current
+          if (
+            (task.targetDirectoryId === current.directoryId && task.targetDeferred === current.deferred) ||
+            (task.kind === 'copy' && current.directoryId === null && !current.deferred)
+          ) {
+            void reconcileCurrentScope()
+          } else {
+            void reconcileDirectoriesOnly()
+          }
+        },
+        onCommitSettled: (outcome) => {
+          // Synchronously drop confirmed departures from rawState before the async read completes
+          // so committed photos never flash back for a frame.
+          if (
+            outcome.leavesSource &&
+            outcome.succeeded.length > 0 &&
+            sameScope(outcome.sourceScope, scopeRef.current)
+          ) {
+            const removedIds = new Set(outcome.succeeded.map((r) => r.photo.entryId))
+            setRaw((old) => old && { ...old, photos: old.photos.filter((p) => !removedIds.has(p.entryId)) })
+          }
+          if (!navPending.current) readSeq.current++
+          void reconcileCurrentScope()
+        },
+        onUndoEntry: () => {
+          void reconcileDirectoriesOnly()
+        },
+        onUndoSettled: (outcome) => {
+          if (outcome.succeeded.length > 0) {
+            const current = scopeRef.current
+            const departedIds = new Set<number>()
+            for (const r of outcome.succeeded) {
+              const id = receiptDepartsScope(r, current)
+              if (id != null) departedIds.add(id)
+            }
+            if (departedIds.size > 0) {
+              setRaw((old) => old && { ...old, photos: old.photos.filter((p) => !departedIds.has(p.entryId)) })
+            }
+          }
+          if (!navPending.current) readSeq.current++
+          void reconcileCurrentScope()
+        },
+        onPermissionError: () => {
+          if (readyRef.current) fail()
+        },
+      },
+    })
+  }
+  const coordinator = coordinatorRef.current
+  useEffect(() => {
+    coordinator.setTtlMs(reducedMotion ? 3100 : 3500)
+  }, [coordinator, reducedMotion])
+
+  const tasks = useSyncExternalStore(coordinator.subscribe, coordinator.getSnapshot)
+
+  // Structural/system writes (bootstrap, initialize, updateInitialTime, create/move/import directories).
+  // Background photo tasks never acquire this lock, so navigation and disjoint operations stay non-blocking.
+  async function run(task: () => Promise<unknown>, onError: (message: string) => void = report) {
+    if (structLocked.current) return
+    structLocked.current = true
+    readSeq.current++
+    working(true)
+    try {
+      await task()
+    } catch (e) {
+      if ((e as { code?: string }).code === 'PERMISSION' && readyRef.current) fail()
+      onError(reason(e))
+    } finally {
+      structLocked.current = false
+      working(false)
+      if (dirty.current) notify((n) => n + 1)
+    }
+  }
+
+  function cancelPendingNav() {
+    if (!navPending.current) return
+    navSeq.current++
+    navPending.current = false
+    reconcileAfterNav.current = false
+  }
+
+  // Explicit navigation to a scope. Never blocked by background photo tasks; latest nav always wins.
+  async function refresh(next: Scope = scopeRef.current): Promise<Directory[] | undefined> {
+    if (failed.current) return
+    const changingScope = !sameScope(next, scopeRef.current)
+    const nToken = changingScope ? ++navSeq.current : navSeq.current
+    const rToken = ++readSeq.current
+    const dToken = ++dirSeq.current
+    if (changingScope) navPending.current = true
+    try {
+      const [{ directories }, result] = await Promise.all([store.listDirectories(), readPhotos(next)])
+      if (nToken !== navSeq.current || rToken !== readSeq.current || failed.current) return
+      if (changingScope) navPending.current = false
+      setScope(next)
+      setRaw((old) => old && { ...old, directories: dToken === dirSeq.current ? directories : old.directories, ...result })
+      announce(0)
+      report('')
+      if (reconcileAfterNav.current) {
+        reconcileAfterNav.current = false
+        void reconcileCurrentScope()
+      }
+      return directories
+    } catch (e) {
+      if (nToken !== navSeq.current || rToken !== readSeq.current) return
+      if (changingScope) navPending.current = false
+      if ((e as { code?: string }).code === 'PERMISSION') fail()
+      report(reason(e))
+    }
+  }
+
   async function open(initialTimeMs?: number) {
     failed.current = false
     report('')
+    const nToken = ++navSeq.current
+    navPending.current = false
+    reconcileAfterNav.current = false
+    const rToken = ++readSeq.current
+    const dToken = ++dirSeq.current
     const data =
       initialTimeMs === undefined ? await store.bootstrap() : await store.initialize({ initialTimeMs })
-    if (failed.current) return
-    enter(root)
-    set(data)
-    stop(data.initialTimeMs !== null && !data.watching)
+    if (failed.current || nToken !== navSeq.current || rToken !== readSeq.current) return
+    dirSeq.current = dToken
+    setScope(root)
+    setRaw(data)
+    const isStopped = data.initialTimeMs !== null && !data.watching
+    stop(isStopped)
+    if (data.initialTimeMs !== null && !isStopped) {
+      void coordinator.reconcileInterrupted().then((recovered) => {
+        if (recovered.length) void reconcileCurrentScope()
+      })
+    }
     return data
   }
+
   const [attempt, retry] = useState(0)
   useEffect(() => {
     let live = true
@@ -153,27 +307,57 @@ export function useLibrary(hold: boolean, reading: boolean) {
       handles.forEach((h) => void h.remove())
     }
   }, [attempt])
+
+  // Background/foreground visibility reconciliation.
   useEffect(() => {
-    if (!ready || busy || stopped || locked.current) return
+    function handleVisibility() {
+      const hidden = document.hidden
+      coordinator.setHidden(hidden)
+      if (!hidden && readyRef.current && !failed.current && !structLocked.current) {
+        void reconcileCurrentScope({ allowInsert: !(hold || reading) })
+      }
+    }
+    coordinator.setHidden(document.hidden)
+    document.addEventListener('visibilitychange', handleVisibility)
+    return () => document.removeEventListener('visibilitychange', handleVisibility)
+  }, [coordinator, hold, reading])
+
+  // External gallery/MediaStore events reconcile even while background photo tasks are running.
+  useEffect(() => {
+    if (!ready || busy || stopped || structLocked.current || navPending.current) return
     const defer = hold || reading
     if (!dirty.current && (!incoming || defer)) return
-    // Reconcile removals even during a gesture. Only insertions can wait.
-    // A write invalidates this read and replays outstanding events on unlock.
-    const token = generation.current
+    const currentScope = scopeRef.current
+    const nToken = navSeq.current
+    const rToken = ++readSeq.current
+    const dToken = ++dirSeq.current
     const change = dirty.current
     let live = true
-    const current = () => live && token === generation.current && change === dirty.current && !failed.current
-    void Promise.all([readPhotos(scope), store.listDirectories()]).then(
+    const stillCurrent = () =>
+      live &&
+      nToken === navSeq.current &&
+      rToken === readSeq.current &&
+      change === dirty.current &&
+      !failed.current
+    void Promise.all([readPhotos(currentScope), store.listDirectories()]).then(
       ([{ photos, deferredCount }, { directories }]) => {
-        if (!current()) return
+        if (!stillCurrent()) return
         dirty.current = null
-        const shown = new Set(state.photos.map((p) => p.entryId))
-        const visible = defer ? photos.filter((p) => shown.has(p.entryId)) : photos
-        announce(photos.length - visible.length)
-        set((old) => old && { ...old, directories, deferredCount, photos: visible })
+        setRaw((old) => {
+          if (!old) return old
+          const shown = new Set(old.photos.map((p) => p.entryId))
+          const visible = defer ? photos.filter((p) => shown.has(p.entryId)) : photos
+          announce(photos.length - visible.length)
+          return {
+            ...old,
+            directories: dToken === dirSeq.current ? directories : old.directories,
+            deferredCount,
+            photos: visible,
+          }
+        })
       },
       (e) => {
-        if (!current()) return
+        if (!stillCurrent()) return
         dirty.current = null
         if (e?.code === 'PERMISSION') fail()
         report(reason(e))
@@ -183,27 +367,50 @@ export function useLibrary(hold: boolean, reading: boolean) {
       live = false
     }
   }, [events, ready, hold, busy, stopped, reading, incoming])
-  function remove(photos: PicGrabPhoto[]) {
-    const ids = new Set(photos.map((p) => p.entryId))
-    set((old) => old && { ...old, photos: old.photos.filter((p) => !ids.has(p.entryId)) })
-  }
+
+  // Receipt auto-dismiss timer (paused during active tasks or background).
+  useEffect(() => {
+    const delay = coordinator.nextExpiryMs()
+    if (delay == null) return
+    const timer = window.setTimeout(() => coordinator.pruneExpiredReceipts(), delay)
+    return () => window.clearTimeout(timer)
+  }, [coordinator, tasks.receipts, tasks.processing])
+
+  // Overlay in-flight departures on top of rawState so returning to a source scope mid-batch
+  // never ghosts departing items back into the selectable grid.
+  const state = useMemo<PicGrabState | undefined>(() => {
+    if (!rawState) return undefined
+    const projected = coordinator.projectPhotos(rawState.photos, scope)
+    if (
+      projected.length === rawState.photos.length &&
+      projected.every((p, idx) => p === rawState.photos[idx])
+    ) {
+      return rawState
+    }
+    return { ...rawState, photos: projected }
+  }, [rawState, scope, coordinator, tasks.activeTasks])
+
   function update(initialTimeMs: number) {
-    set((old) => old && { ...old, initialTimeMs })
+    setRaw((old) => old && { ...old, initialTimeMs })
   }
+
   return {
     scope,
+    scopeRef,
     state,
     ready,
     stopped,
     busy,
-    processing,
-    enqueue,
+    processing: tasks.processing,
+    tasks,
+    coordinator,
     error,
     incoming,
-    remove,
     run,
     open,
     refresh,
+    cancelPendingNav,
+    reconcileCurrentScope,
     update,
     retry: () =>
       subscribed.current

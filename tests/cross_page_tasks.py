@@ -1,0 +1,703 @@
+# /// script
+# dependencies = ["playwright"]
+# ///
+"""uv run tests/cross_page_tasks.py [video-directory] · DEA-1005 cross-page non-blocking workflow, conflict guards, recovery & video."""
+
+import json
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from playwright.sync_api import expect, sync_playwright
+
+
+def make_svg(color: str, accent: str, label: str) -> str:
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 260">'
+        f'<defs><linearGradient id="g" x2="0" y2="1">'
+        f'<stop stop-color="{color}"/><stop offset="1" stop-color="{accent}"/>'
+        f'</linearGradient></defs>'
+        f'<rect width="220" height="260" fill="url(#g)"/>'
+        f'<circle cx="155" cy="72" r="28" fill="#ffffffcc"/>'
+        f'<rect x="16" y="196" width="188" height="44" rx="12" fill="#00000055"/>'
+        f'<text x="110" y="226" text-anchor="middle" font-size="26" font-family="sans-serif" '
+        f'font-weight="700" fill="#ffffff">{label}</text>'
+        f'</svg>'
+    )
+
+
+def seed_page(page, port: int = 5235, show_dot: bool = True):
+    page.goto(f"http://127.0.0.1:{port}")
+    expect(page.locator(".primary")).to_be_visible()
+    svgs = []
+    palette = [
+        ("#3b82f6", "#dbeafe"),
+        ("#10b981", "#d1fae5"),
+        ("#f59e0b", "#fef3c7"),
+        ("#ef4444", "#fee2e2"),
+        ("#8b5cf6", "#ede9fe"),
+        ("#ec4899", "#fce7f3"),
+        ("#06b6d4", "#cffafe"),
+        ("#6366f1", "#e0e7ff"),
+    ]
+    for i in range(1, 19):
+        c1, c2 = palette[(i - 1) % len(palette)]
+        label = f"图{i}" if i <= 12 else f"乙{i - 12}"
+        svgs.append(make_svg(c1, c2, label))
+
+    page.evaluate(
+        """async ({ svgs, showDot }) => {
+        const { picGrabStore: store } = await import('/src/native/picgrabPlugin.ts')
+        const { computer } = await import('/src/native/computer.ts')
+        window.__store = store
+        window.__computer = computer
+        await computer.save({
+            address: '100.101.102.103',
+            share: 'PicGrab',
+            root: 'synthetic',
+            username: 'picgrab',
+            password: 'synthetic',
+            domain: '',
+        })
+        computer.__mock.offline = true
+        await store.importDirectories({ paths: ['甲', '乙/精选', '丙'] })
+        const dirs = (await store.listDirectories()).directories
+        const yiId = dirs.find(d => d.relativePath === '乙').id
+        const jiaId = dirs.find(d => d.relativePath === '甲').id
+        const jingxuanId = dirs.find(d => d.relativePath === '乙/精选').id
+        const bingId = dirs.find(d => d.relativePath === '丙').id
+        window.__dirs = { jiaId, yiId, jingxuanId, bingId }
+        window.__seedYi = async () => {
+            const now = Date.now()
+            const minStart = now - (now % 60000)
+            for (let i = 1; i <= 18; i++) {
+                const name = i <= 12 ? `root_${String(i).padStart(2, '0')}.png` : `yi_${i - 12}.png`
+                store.simulateSave({
+                    mediaId: i,
+                    addedAtMs: Math.min(now, minStart + (20 - i)),
+                    width: 220,
+                    height: 260,
+                    uri: 'data:image/svg+xml,' + encodeURIComponent(svgs[i - 1]),
+                    displayName: name,
+                })
+            }
+            for (let i = 13; i <= 18; i++) {
+                await store.sortPhoto({ entryId: i, targetDirectoryId: yiId })
+            }
+            // Reset mock transfer queue after seeding initial fixtures in 乙.
+            computer.__mock.reset()
+            await computer.save({
+                address: '100.101.102.103',
+                share: 'PicGrab',
+                root: 'synthetic',
+                username: 'picgrab',
+                password: 'synthetic',
+                domain: '',
+            })
+            computer.__mock.offline = true
+            store.simulateVisibility(1, false)
+            store.simulateVisibility(1, true)
+        }
+        if (showDot) {
+            const dot = document.createElement('div')
+            dot.style.cssText = 'position:fixed;width:28px;height:28px;border-radius:50%;border:2px solid white;box-shadow:0 0 8px #0006;background:#ff7a1acc;pointer-events:none;z-index:200;display:none'
+            document.body.append(dot)
+            for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel']) {
+                window.addEventListener(type, e => {
+                    dot.style.display = ['pointerup', 'pointercancel'].includes(type) ? 'none' : 'block'
+                    dot.style.left = e.clientX - 14 + 'px'
+                    dot.style.top = e.clientY - 14 + 'px'
+                }, true)
+            }
+        }
+    }""",
+        {"svgs": svgs, "showDot": show_dot},
+    )
+    page.locator(".primary").click()
+    expect(page.locator(".directory-path")).to_have_text("根目录")
+    page.evaluate("() => window.__seedYi()")
+    expect(page.locator(".photo")).to_have_count(12)
+
+
+def drag_selected_to_folder(page, session, folder_name: str, step_pause_ms: int = 0):
+    page.locator(".scroll").first.evaluate("e => e.scrollTop = 0")
+    page.wait_for_timeout(80)
+    box = page.locator(".photo[aria-pressed=true]").first.bounding_box()
+    cx, cy = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    session.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": cx, "y": cy}]})
+    expect(page.locator(".safe")).to_be_visible()
+    page.wait_for_timeout(320)
+    drop = page.locator(f'.drop[aria-label="{folder_name}"]').bounding_box()
+    tx, ty = drop["x"] + drop["width"] / 2, drop["y"] + drop["height"] / 2
+    for step in range(1, 11):
+        session.send(
+            "Input.dispatchTouchEvent",
+            {"type": "touchMove", "touchPoints": [{"x": cx + (tx - cx) * step / 10, "y": cy + (ty - cy) * step / 10}]},
+        )
+        if step_pause_ms:
+            page.wait_for_timeout(step_pause_ms)
+    expect(page.locator(f'.drop.hit[aria-label="{folder_name}"]')).to_be_visible()
+    t0 = time.perf_counter()
+    session.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+    return t0
+
+
+def exercise_main_cross_page(page, port: int, record_pace: bool = False):
+    """Main DEA-1005 scenario: 6 photos -> 甲 (slow receipts), immediately go to 文件夹 -> 乙 -> preview -> sort -> back -> undo + out-of-order settle."""
+    seed_page(page, port, show_dot=True)
+    pause = (lambda ms: page.wait_for_timeout(ms)) if record_pace else (lambda _ms: None)
+    session = page.context.new_cdp_session(page)
+
+    # Gate every photo archived to 甲 so we control exact partial progress & out-of-order completion.
+    page.evaluate("""() => {
+        const origSort = __store.sortPhoto.bind(__store)
+        window.__jiaGates = []
+        window.__releaseNextJia = (n = 1) => {
+            let released = 0
+            while (released < n && window.__jiaGates.length) {
+                window.__jiaGates.shift()()
+                released++
+            }
+            return released
+        }
+        __store.sortPhoto = async opts => {
+            if (opts.targetDirectoryId === __dirs.jiaId) {
+                await new Promise(resolve => window.__jiaGates.push(resolve))
+            }
+            return origSort(opts)
+        }
+    }""")
+
+    # Select 6 photos in 根目录.
+    page.get_by_text("多选", exact=True).tap()
+    for i in range(6):
+        page.locator(".photo").nth(i).tap()
+        pause(80)
+    expect(page.locator(".photo[aria-pressed=true]")).to_have_count(6)
+    pause(200)
+
+    # Drop 6 photos into 甲!
+    t0 = drag_selected_to_folder(page, session, "甲", step_pause_ms=18 if record_pace else 0)
+    expect(page.locator(".sort")).to_have_count(0)
+    t_sort_closed = (time.perf_counter() - t0) * 1000
+
+    # Immediately verify non-blocking state & task visibility.
+    expect(page.locator(".photo")).to_have_count(6)
+    expect(page.get_by_role("status")).to_contain_text("正在处理 · 剩 6 张")
+    expect(page.locator(".task-activity")).to_contain_text("批次 #1 · 归档到 甲（0/6）")
+    expect(page.locator(".directory-strip button").filter(has_text="甲")).to_contain_text("+6")
+
+    # Immediately tap 文件夹 tab without waiting for 甲!
+    page.locator("nav").get_by_role("button", name="文件夹", exact=True).tap()
+    expect(page.locator(".directory-browser")).to_be_visible()
+    t_folders_tab = (time.perf_counter() - t0) * 1000
+    expect(page.locator(".directory-browser").get_by_role("status")).to_contain_text("正在处理 · 剩 6 张")
+    expect(page.locator(".directory-item").filter(has_text="甲")).to_contain_text("+6 处理中")
+    pause(450)
+
+    # Open 乙 while Batch #1 is still in flight!
+    page.locator(".directory-item").filter(has_text="乙").locator("button").first.tap()
+    expect(page.locator(".directory-path")).to_have_text("乙")
+    expect(page.locator(".photo")).to_have_count(6)
+    t_open_yi = (time.perf_counter() - t0) * 1000
+    pause(350)
+
+    # Preview a photo in 乙 while Batch #1 is still in flight!
+    page.locator(".photo").first.tap()
+    expect(page.locator(".viewer")).to_be_visible()
+    t_preview = (time.perf_counter() - t0) * 1000
+    pause(400)
+
+    # Sort that photo into 乙/精选 from Preview -> Batch #2 completes FIRST (out of order)!
+    page.locator(".viewer").get_by_text("分拣").tap()
+    page.locator(".safe .row").filter(has_text="精选").tap()
+    expect(page.locator(".sort")).to_have_count(0)
+    expect(page.locator(".photo")).to_have_count(5)
+    expect(page.locator("aside")).to_contain_text("已归档到 乙/精选")
+    expect(page.locator("aside")).to_contain_text("#2 · 乙 → 乙/精选")
+    expect(page.locator(".task-activity")).to_contain_text("批次 #1 · 归档到 甲（0/6）")
+    pause(450)
+
+    # Let 2 of the 6 photos in Batch #1 commit, leaving 4 still processing.
+    for _ in range(2):
+        page.wait_for_function("window.__jiaGates.length > 0")
+        page.evaluate("window.__releaseNextJia(1)")
+        page.wait_for_timeout(40)
+    expect(page.locator(".task-activity")).to_contain_text("批次 #1 · 归档到 甲（2/6）")
+    expect(page.get_by_role("status")).to_contain_text("正在处理 · 剩 4 张")
+    pause(350)
+
+    # Return to 根目录 while 4 photos of Batch #1 are STILL in flight!
+    page.locator("nav").get_by_role("button", name="分拣", exact=True).tap()
+    expect(page.locator(".directory-path")).to_have_text("根目录")
+    # Remaining 4 in-flight photos MUST NOT ghost back into 根目录's selectable grid!
+    expect(page.locator(".photo")).to_have_count(6)
+    expect(page.locator(".directory-strip button").filter(has_text="甲")).to_contain_text("2+4")
+    expect(page.locator(".task-activity")).to_contain_text("批次 #1 · 归档到 甲（2/6）")
+    pause(400)
+
+    # Tapping in-flight guard on Batch #1 explains local protection without touching Batch #2!
+    page.locator(".task-activity .task-guard").tap()
+    expect(page.locator(".news")).to_contain_text("批次 #1（归档到 甲）还有 4 张正在处理，完成后自动开放撤销")
+    expect(page.locator("aside")).to_contain_text("#2 · 乙 → 乙/精选")
+    pause(450)
+
+    # Undo Batch #2 IMMEDIATELY while Batch #1 is STILL running!
+    page.locator("aside").get_by_text("撤销", exact=True).tap()
+    expect(page.locator("aside")).to_have_count(0)
+    assert page.evaluate("async () => (await __store.listDirectoryPhotos({ directoryId: __dirs.yiId })).photos.length") == 6
+    assert page.evaluate("async () => (await __store.listDirectoryPhotos({ directoryId: __dirs.jingxuanId })).photos.length") == 0
+    pause(350)
+
+    # Open 乙 again, sort 1 photo (Batch #3), scroll down & multi-select 2 photos in 乙,
+    # then let old Batch #1 finish OUT OF ORDER while user is working in 乙!
+    page.locator("nav").get_by_role("button", name="文件夹", exact=True).tap()
+    page.locator(".directory-item").filter(has_text="乙").locator("button").first.tap()
+    expect(page.locator(".directory-path")).to_have_text("乙")
+    page.locator(".photo").first.tap()
+    page.locator(".viewer").get_by_text("分拣").tap()
+    page.locator(".safe .row").filter(has_text="精选").tap()
+    expect(page.locator("aside")).to_contain_text("#3 · 乙 → 乙/精选")
+
+    # Enter multi-select on 2 photos in 乙, then scroll 乙 down before old Batch #1 settles.
+    page.get_by_text("多选", exact=True).tap()
+    page.locator(".photo").nth(0).tap()
+    page.locator(".photo").nth(1).tap()
+    expect(page.locator(".photo[aria-pressed=true]")).to_have_count(2)
+    yi_scroll = page.locator(".scroll").first
+    yi_scroll.evaluate("e => e.scrollTop = 180")
+    scroll_before_settle = yi_scroll.evaluate("e => e.scrollTop")
+    assert scroll_before_settle > 0
+    pause(300)
+
+    # Finish remaining 4 entries of old Batch #1 while user is in 乙!
+    for _ in range(4):
+        page.wait_for_function("window.__jiaGates.length > 0")
+        page.evaluate("window.__releaseNextJia(1)")
+        page.wait_for_timeout(40)
+    expect(page.locator(".task-activity")).to_have_count(0)
+
+    # Old Batch #1 settling MUST NOT pull user away from 乙, alter selection, alter scroll, or hijack slot 0!
+    expect(page.locator(".directory-path")).to_have_text("乙")
+    expect(page.locator(".photo[aria-pressed=true]")).to_have_count(2)
+    assert abs(yi_scroll.evaluate("e => e.scrollTop") - scroll_before_settle) <= 1
+    # Top row of aside MUST STILL be Batch #3, with "2 笔" expand button for Batch #1!
+    expect(page.locator("aside > div").first).to_have_attribute("data-batch", "3")
+    expect(page.locator("aside")).to_contain_text("2 笔")
+    pause(450)
+
+    # Expand 2 笔 and undo specifically Batch #1 (6 photos -> 甲) without undoing Batch #3!
+    page.locator("aside").get_by_text("2 笔", exact=True).tap()
+    expect(page.locator("aside > div")).to_have_count(2)
+    expect(page.locator('aside > div[data-batch="1"]')).to_contain_text("6 张已归档到 甲")
+    pause(450)
+    page.locator('aside > div[data-batch="1"]').get_by_text("撤销", exact=True).tap()
+    expect(page.locator('aside > div[data-batch="1"]')).to_have_count(0)
+    expect(page.locator('aside > div[data-batch="3"]')).to_have_count(1)
+    pause(450)
+
+    # Verify exact authoritative ownership, counts, and transfer queue!
+    counts = page.evaluate("""async () => {
+        const dirs = (await __store.listDirectories()).directories
+        const rootPhotos = (await __store.listDirectoryPhotos({ directoryId: null })).photos
+        const jiaPhotos = (await __store.listDirectoryPhotos({ directoryId: __dirs.jiaId })).photos
+        const yiPhotos = (await __store.listDirectoryPhotos({ directoryId: __dirs.yiId })).photos
+        const jxPhotos = (await __store.listDirectoryPhotos({ directoryId: __dirs.jingxuanId })).photos
+        const transfer = await __computer.transferStatus()
+        return {
+            root: rootPhotos.length,
+            jia: jiaPhotos.length,
+            yi: yiPhotos.length,
+            jingxuan: jxPhotos.length,
+            transferWaiting: transfer.waiting,
+            transferDirs: transfer.items.map(i => i.relativeDir).sort(),
+            jiaCount: dirs.find(d => d.id === __dirs.jiaId).photoCount,
+        }
+    }""")
+    assert counts == {
+        "root": 12,
+        "jia": 0,
+        "yi": 5,
+        "jingxuan": 1,
+        "transferWaiting": 1,
+        "transferDirs": ["乙/精选"],
+        "jiaCount": 0,
+    }, counts
+
+    return {
+        "release_to_sort_close_ms": round(t_sort_closed, 1),
+        "release_to_folders_tab_ms": round(t_folders_tab, 1),
+        "release_to_open_yi_ms": round(t_open_yi, 1),
+        "release_to_preview_yi_ms": round(t_preview, 1),
+    }
+
+
+def exercise_conflict_and_recovery(page, port: int):
+    """Per-entry local lock on copy + directory structural move conflict + automatic recovery."""
+    seed_page(page, port, show_dot=False)
+    session = page.context.new_cdp_session(page)
+
+    # Open 乙 and gate duplicatePhotoToRoot so entry yi_1 stays locked locally while copying.
+    page.locator(".directory-strip button").filter(has_text="乙").tap()
+    expect(page.locator(".directory-path")).to_have_text("乙")
+    page.evaluate("""() => {
+        const origDup = __store.duplicatePhotoToRoot.bind(__store)
+        __store.duplicatePhotoToRoot = async opts => {
+            await new Promise(resolve => window.__releaseCopy = resolve)
+            return origDup(opts)
+        }
+    }""")
+
+    # Drag first photo up-left to Copy.
+    first_box = page.locator(".photo").first.bounding_box()
+    fx, fy = first_box["x"] + first_box["width"] / 2, max(first_box["y"] + first_box["height"] / 2 - 40, 210)
+    session.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": fx, "y": fy}]})
+    expect(page.locator(".top-zone.copy")).to_be_visible()
+    page.wait_for_timeout(200)
+    for step in range(1, 10):
+        session.send(
+            "Input.dispatchTouchEvent",
+            {"type": "touchMove", "touchPoints": [{"x": fx + (104 - fx) * step / 9, "y": fy + (38 - fy) * step / 9}]},
+        )
+    expect(page.locator(".top-zone.copy.hit")).to_be_visible()
+    session.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+    expect(page.locator(".sort")).to_have_count(0)
+
+    # Locked entry displays busy-tag, trying to sort it from preview explains local protection,
+    # while sibling photo in 乙 sorts freely!
+    expect(page.locator('.photo[data-busy="true"]')).to_have_count(1)
+    expect(page.locator('.photo[data-busy="true"] .busy-tag')).to_have_text("处理中")
+    page.locator('.photo[data-busy="true"]').tap()
+    expect(page.locator(".viewer")).to_be_visible()
+    page.locator(".viewer").get_by_text("分拣").tap()
+    expect(page.locator(".sort")).to_have_count(0)
+    expect(page.locator(".news")).to_contain_text("正在复制到根目录，完成后自动恢复")
+
+    # Sibling unlocked photo can still sort immediately!
+    page.locator('.photo:not([data-busy="true"])').first.tap()
+    page.locator(".viewer").get_by_text("分拣").tap()
+    page.locator(".safe .row").filter(has_text="精选").tap()
+    expect(page.locator(".photo")).to_have_count(5)
+
+    # Release copy -> locked photo auto-recovers!
+    page.evaluate("window.__releaseCopy()")
+    expect(page.locator('.photo[data-busy="true"]')).to_have_count(0)
+    page.locator(".photo").first.tap()
+    page.locator(".viewer").get_by_text("分拣").tap()
+    expect(page.locator(".sheet")).to_be_visible()
+    page.keyboard.press("Escape")
+    page.keyboard.press("Escape")
+
+    # Return to root & test directory move conflict guard + auto-recovery!
+    page.get_by_label("上一级", exact=True).tap()
+    expect(page.locator(".directory-path")).to_have_text("根目录")
+    page.evaluate("""() => {
+        const origSort = __store.sortPhoto.bind(__store)
+        __store.sortPhoto = async opts => {
+            if (opts.targetDirectoryId === __dirs.jiaId) {
+                await new Promise(resolve => window.__releaseJia = resolve)
+            }
+            return origSort(opts)
+        }
+    }""")
+    page.locator(".photo").first.tap()
+    page.locator(".viewer").get_by_text("分拣").tap()
+    page.locator(".safe .row").filter(has_text="甲").tap()
+    expect(page.locator(".task-activity")).to_contain_text("归档到 甲")
+
+    # Dragging 甲 onto 丙 in .directory-strip MUST be locally protected with explanation!
+    def drag_folder(src_name: str, dst_name: str):
+        s_box = page.locator(".directory-strip button").filter(has_text=src_name).bounding_box()
+        d_box = page.locator(".directory-strip button").filter(has_text=dst_name).bounding_box()
+        sx, sy = s_box["x"] + s_box["width"] / 2, s_box["y"] + s_box["height"] / 2
+        dx, dy = d_box["x"] + d_box["width"] / 2, d_box["y"] + d_box["height"] / 2
+        session.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": sx, "y": sy}]})
+        page.wait_for_timeout(520)
+        expect(page.locator(".folder-ghost")).to_be_visible()
+        for step in range(1, 10):
+            session.send(
+                "Input.dispatchTouchEvent",
+                {"type": "touchMove", "touchPoints": [{"x": sx + (dx - sx) * step / 9, "y": sy + (dy - sy) * step / 9}]},
+            )
+        page.wait_for_timeout(120)
+        session.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+
+    drag_folder("甲", "丙")
+    expect(page.get_by_role("alert")).to_contain_text("目录「甲」还有 1 张图片正在处理，完成后自动恢复移动目录")
+
+    # Meanwhile dragging unrelated 丙 onto 乙 works immediately!
+    drag_folder("丙", "乙")
+    expect(page.locator(".directory-strip button").filter(has_text="丙")).to_have_count(0)
+
+    # Release 甲 sort -> moving 甲 auto-recovers!
+    page.evaluate("window.__releaseJia()")
+    expect(page.locator(".task-activity")).to_have_count(0)
+    page.get_by_role("alert").click()
+    drag_folder("甲", "乙")
+    expect(page.locator(".directory-strip button").filter(has_text="甲")).to_have_count(0)
+
+
+def exercise_partial_failure_and_retry(page, port: int):
+    """Partial failure while user is on another page + cross-page retry + transfer verification."""
+    seed_page(page, port, show_dot=False)
+    session = page.context.new_cdp_session(page)
+
+    page.evaluate("""() => {
+        const origSort = __store.sortPhoto.bind(__store)
+        window.__attemptLog = []
+        window.__failOnce = new Set()
+        window.__gate = null
+        __store.sortPhoto = async opts => {
+            window.__attemptLog.push(opts.entryId)
+            if (opts.targetDirectoryId === __dirs.jiaId && window.__attemptLog.length === 1) {
+                await new Promise(resolve => window.__gate = resolve)
+            }
+            if (window.__failOnce.has(opts.entryId)) {
+                window.__failOnce.delete(opts.entryId)
+                throw new Error('模拟磁盘忙')
+            }
+            return origSort(opts)
+        }
+    }""")
+
+    page.get_by_text("多选", exact=True).tap()
+    selected_ids = []
+    for i in range(6):
+        el = page.locator(".photo").nth(i)
+        selected_ids.append(int(el.get_attribute("data-entry")))
+        el.tap()
+    page.evaluate("ids => { window.__failOnce = new Set(ids) }", [selected_ids[2], selected_ids[5]])
+
+    drag_selected_to_folder(page, session, "甲")
+    expect(page.locator(".sort")).to_have_count(0)
+
+    # Immediately go to 乙 and select 2 photos there before Batch #1 settles with partial failure!
+    page.locator("nav").get_by_role("button", name="文件夹", exact=True).tap()
+    page.locator(".directory-item").filter(has_text="乙").locator("button").first.tap()
+    expect(page.locator(".directory-path")).to_have_text("乙")
+    page.get_by_text("多选", exact=True).tap()
+    page.locator(".photo").nth(0).tap()
+    page.locator(".photo").nth(1).tap()
+    expect(page.locator(".photo[aria-pressed=true]")).to_have_count(2)
+
+    # Release Batch #1 -> 4 succeed, 2 fail!
+    page.wait_for_function("!!window.__gate")
+    page.evaluate("window.__gate()")
+    expect(page.get_by_role("alert")).to_contain_text("成功 4 张，失败 2 张")
+    expect(page.locator(".retry-failed")).to_contain_text("重试失败 (2)")
+
+    # User MUST still be in 乙 with their 2 selections intact!
+    expect(page.locator(".directory-path")).to_have_text("乙")
+    expect(page.locator(".photo[aria-pressed=true]")).to_have_count(2)
+
+    # Verify DB & Transfer before retry: 4 in 甲, 8 in root, 4 waiting in Transfer!
+    mid = page.evaluate("""async () => ({
+        jia: (await __store.listDirectoryPhotos({ directoryId: __dirs.jiaId })).photos.length,
+        root: (await __store.listDirectoryPhotos({ directoryId: null })).photos.length,
+        transferWaiting: (await __computer.transferStatus()).waiting,
+    })""")
+    assert mid == {"jia": 4, "root": 8, "transferWaiting": 4}, mid
+
+    # Tap "重试失败 (2)" directly from 乙!
+    page.locator(".retry-failed").tap()
+    expect(page.locator(".retry-failed")).to_have_count(0)
+    expect(page.locator(".directory-path")).to_have_text("乙")
+    expect(page.locator(".photo[aria-pressed=true]")).to_have_count(2)
+
+    # Check Transfer tab & final authoritative counts: 6 in 甲, 6 in root, 6 waiting in Transfer, 8 total sort attempts (6+2)!
+    page.locator("nav").get_by_role("button", name="传输", exact=True).tap()
+    expect(page.locator(".transfer-progress")).to_contain_text("0 / 6 张")
+    final = page.evaluate("""async () => ({
+        jia: (await __store.listDirectoryPhotos({ directoryId: __dirs.jiaId })).photos.length,
+        root: (await __store.listDirectoryPhotos({ directoryId: null })).photos.length,
+        attempts: window.__attemptLog.length,
+        transferWaiting: (await __computer.transferStatus()).waiting,
+    })""")
+    assert final == {"jia": 6, "root": 6, "attempts": 8, "transferWaiting": 6}, final
+
+
+def exercise_background_and_restart(page, port: int):
+    """Background/foreground visibility reconciliation + cold restart mid-batch recovery."""
+    seed_page(page, port, show_dot=False)
+
+    # 1. Background/foreground: complete a sort while document.hidden === true, wait past 3.5s, return to visible -> receipt preserved!
+    page.evaluate("""() => {
+        const origSort = __store.sortPhoto.bind(__store)
+        __store.sortPhoto = async opts => {
+            await new Promise(resolve => window.__bgGate = resolve)
+            return origSort(opts)
+        }
+        window.__hiddenFlag = false
+        Object.defineProperty(document, 'hidden', { configurable: true, get: () => window.__hiddenFlag })
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => window.__hiddenFlag ? 'hidden' : 'visible' })
+    }""")
+    page.locator(".photo").first.tap()
+    page.locator(".viewer").get_by_text("分拣").tap()
+    page.locator(".safe .row").filter(has_text="甲").tap()
+    expect(page.locator(".task-activity")).to_contain_text("归档到 甲")
+
+    # Background the app, complete the sort while hidden, and wait 3800ms (> 3500ms TTL).
+    page.evaluate("""() => {
+        window.__hiddenFlag = true
+        document.dispatchEvent(new Event('visibilitychange'))
+        window.__bgGate()
+    }""")
+    page.wait_for_timeout(3800)
+
+    # Return to foreground -> receipt MUST still be present and undoable!
+    page.evaluate("""() => {
+        window.__hiddenFlag = false
+        document.dispatchEvent(new Event('visibilitychange'))
+    }""")
+    expect(page.locator("aside")).to_contain_text("已归档到 甲")
+    page.locator("aside").get_by_text("撤销", exact=True).tap()
+    expect(page.locator(".photo")).to_have_count(12)
+
+    # 2. Interrupted cold restart: simulate journal persisted mid-batch (2 committed in 甲, 4 left in root)
+    # and re-open store via app's retry/bootstrap path (simulating fresh mount against persisted DB + localStorage).
+    page.evaluate("""async () => {
+        const { picGrabStore: store } = await import('/src/native/picgrabPlugin.ts')
+        // Restore unpatched sortPhoto by creating a clean persistent restart journal matching 2 committed + 4 remaining.
+        const rootPhotos = (await store.listDirectoryPhotos({ directoryId: null })).photos
+        const six = rootPhotos.slice(0, 6)
+        // Commit 2 directly via original sort
+        window.__bgGate = null
+        // Bypass gate for the 2 committed items
+        const cur = store.sortPhoto
+        const origPromise = (id) => {
+            const p = cur({ entryId: id, targetDirectoryId: __dirs.jiaId })
+            setTimeout(() => window.__bgGate && window.__bgGate(), 5)
+            return p
+        }
+        await origPromise(six[0].entryId)
+        await origPromise(six[1].entryId)
+        localStorage.setItem('picgrab:inflight-tasks:v1', JSON.stringify([{
+            id: 99,
+            batchNo: 7,
+            kind: 'sort',
+            title: '归档到 甲',
+            sourceScope: { directoryId: null, deferred: false },
+            sourcePath: '根目录',
+            targetDirectoryId: __dirs.jiaId,
+            targetDeferred: false,
+            entryIds: six.map(p => p.entryId),
+            completedEntryIds: [six[0].entryId, six[1].entryId],
+            startedAtMs: Date.now() - 2000,
+        }]))
+        // Simulate restart: trigger bootstrap re-open by dispatching watchFailed -> clicking 重试 (calls open() -> bootstrap() -> reconcileInterrupted()).
+        // Wait: mock store doesn't expose watchFailed emitter, so invoke reconcile directly via page reload with init script?
+        // Better: verify real React mount recovery by reloading with persisted mock state in sessionStorage!
+        window.__persistState = {
+            jiaIds: [six[0].entryId, six[1].entryId],
+            allSix: six.map(p => p.entryId),
+        }
+    }""")
+
+    # Run a true page.reload() simulating cold WebView restart with persisted native DB state (2 in 甲, 10 in root) + localStorage journal!
+    restart_info = page.evaluate("window.__persistState")
+    page.add_init_script(
+        f"""
+        window.__restartSeed = {json.dumps(restart_info)};
+        """
+    )
+    page.goto(f"http://127.0.0.1:{port}")
+    page.evaluate("""async () => {
+        const { picGrabStore: store } = await import('/src/native/picgrabPlugin.ts')
+        const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 240"><rect width="200" height="240" fill="#4a90d9"/></svg>'
+        const origInit = store.initialize.bind(store)
+        store.initialize = async opts => {
+            await origInit(opts)
+            await store.importDirectories({ paths: ['甲'] })
+            const dirs = (await store.listDirectories()).directories
+            const jiaId = dirs.find(d => d.relativePath === '甲').id
+            const now = Date.now()
+            const minStart = now - (now % 60000)
+            for (let i = 1; i <= 12; i++) {
+                store.simulateSave({
+                    mediaId: i, addedAtMs: Math.min(now, minStart + (14 - i)), width: 200, height: 240,
+                    uri: 'data:image/svg+xml,' + encodeURIComponent(svg), displayName: 'p' + i + '.png',
+                })
+            }
+            // Persist the 2 already-committed entries in 甲 (matching the interrupted journal targetDirectoryId).
+            for (const id of window.__restartSeed.jiaIds) {
+                await store.sortPhoto({ entryId: id, targetDirectoryId: jiaId })
+            }
+            // Align journal targetDirectoryId with re-initialized mock directory id.
+            const raw = JSON.parse(localStorage.getItem('picgrab:inflight-tasks:v1'))
+            raw[0].targetDirectoryId = jiaId
+            localStorage.setItem('picgrab:inflight-tasks:v1', JSON.stringify(raw))
+            return store.bootstrap()
+        }
+    }""")
+    page.locator(".primary").click()
+    expect(page.locator(".recovery-bar")).to_contain_text("上次中断已恢复：批次 #7（归档到 甲）已确认 2 张，剩余 4 张留在 根目录")
+    expect(page.locator(".photo")).to_have_count(10)
+    expect(page.locator(".directory-strip button").filter(has_text="甲")).to_contain_text("2")
+    expect(page.locator(".task-activity")).to_have_count(0)
+    page.locator(".recovery-bar button").tap()
+    expect(page.locator(".recovery-bar")).to_have_count(0)
+
+
+if __name__ == "__main__":
+    port = 5235
+    server = subprocess.Popen(
+        ["node", "node_modules/vite/bin/vite.js", "--host", "127.0.0.1", "--port", str(port), "--strictPort"],
+        cwd=Path(__file__).resolve().parents[1],
+    )
+    try:
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=1):
+                    break
+            except OSError:
+                if server.poll() is not None or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
+
+        out_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else None
+        if out_dir:
+            out_dir.mkdir(parents=True, exist_ok=True)
+        size = {"width": 412, "height": 915}
+
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch()
+            try:
+                # 1. Measure fast timing without artificial video pacing (3 runs for median).
+                samples = []
+                for _ in range(3):
+                    p = browser.new_page(viewport=size, has_touch=True, is_mobile=True)
+                    p.set_default_timeout(6000)
+                    samples.append(exercise_main_cross_page(p, port, record_pace=False))
+                    p.close()
+
+                # 2. If video directory requested, record a clean human-paced cross-page continuous video.
+                if out_dir:
+                    vp = browser.new_page(
+                        viewport=size,
+                        has_touch=True,
+                        is_mobile=True,
+                        record_video_dir=str(out_dir),
+                        record_video_size=size,
+                    )
+                    vp.set_default_timeout(8000)
+                    exercise_main_cross_page(vp, port, record_pace=True)
+                    video_path = vp.video.path()
+                    vp.close()
+                    print(f"VIDEO_SAVED={video_path}")
+
+                # 3. Conflict guards + partial failure retry + background/restart recovery.
+                for fn in (exercise_conflict_and_recovery, exercise_partial_failure_and_retry, exercise_background_and_restart):
+                    p = browser.new_page(viewport=size, has_touch=True, is_mobile=True)
+                    p.set_default_timeout(6000)
+                    fn(p, port)
+                    p.close()
+
+                print("TIMING_SAMPLES=" + json.dumps(samples, ensure_ascii=False))
+            finally:
+                browser.close()
+    finally:
+        server.terminate()
+        server.wait()
