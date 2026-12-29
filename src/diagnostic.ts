@@ -137,11 +137,11 @@ export function formatScanDiagnostic(report: ScanDiagnostic): string {
       report.nameMatchedCount +
       ' → 可入库 ' +
       report.readyMatchedCount,
-    '全库统计：精确Shaft目录 ' +
+    '全库统计：命中监听目录 ' +
       report.anyPathExactCount +
       '｜疑似Shaft/Pixiv目录 ' +
       report.anyPathShaftLikeCount +
-      '｜来源ceui.pixiv ' +
+      '｜来源放行 ' +
       report.anyOwnerExactCount +
       '｜来源为空 ' +
       report.anyOwnerNullCount +

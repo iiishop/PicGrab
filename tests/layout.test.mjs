@@ -29,8 +29,8 @@ test('scan diagnostic summary pinpoints privacy isolation and filter drop-offs',
     initialTimeMs: Date.UTC(2026, 11, 29, 5, 0),
     lastScanEndMs: Date.UTC(2026, 11, 29, 5, 19),
     ledgerCount: 0,
-    expectedPath: 'Pictures/ShaftImages/',
-    expectedOwner: 'ceui.pixiv',
+    expectedPath: 'Pictures/ 及 ShaftImages',
+    expectedOwner: '空 / Shaft / vivo.xspace',
     queryError: null,
     totalVisible: 0,
     recent10mCount: 0,
@@ -95,7 +95,7 @@ test('scan diagnostic summary pinpoints privacy isolation and filter drop-offs',
       },
     ],
   }
-  assert.match(summarizeScanDiagnostic(ownerBlocked), /来源包名均不是 ceui\.pixiv/)
+  assert.match(summarizeScanDiagnostic(ownerBlocked), /来源包名均不是 空 \/ Shaft \/ vivo\.xspace/)
   const text = formatScanDiagnostic(ownerBlocked)
   assert.match(text, /MediaStore 可见：5 张（近10分钟 2 张）/)
   assert.match(text, /窗口漏斗：窗口内 2 → 目录命中 2 → 来源命中 0 → 命名命中 0 → 可入库 0/)

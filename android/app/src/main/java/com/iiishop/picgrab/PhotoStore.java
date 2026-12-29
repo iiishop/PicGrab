@@ -132,9 +132,12 @@ final class PhotoStore extends SQLiteOpenHelper {
                 Media.IS_PENDING, Media.SIZE, Media.WIDTH, Media.HEIGHT, Media.ORIENTATION,
                 Media.DATE_ADDED, Media.DATE_MODIFIED };
         // Owner predicates can hide Shaft on Android 14+. Verify the projection instead.
-        String where = Media.RELATIVE_PATH + "=? AND (" + Media.DATE_ADDED + " BETWEEN ? AND ? OR " +
+        String where = ShaftSession.pathWhere(Media.RELATIVE_PATH) + " AND (" + Media.DATE_ADDED + " BETWEEN ? AND ? OR " +
                 Media.DATE_ADDED + "=0 OR " + Media.DATE_ADDED + " IS NULL)";
-        String[] args = { ShaftSession.DIRECTORY, Long.toString(window.from / 1000), Long.toString(window.to / 1000) };
+        String[] baseArgs = ShaftSession.PATH_WHERE_ARGS;
+        String[] args = Arrays.copyOf(baseArgs, baseArgs.length + 2);
+        args[baseArgs.length] = Long.toString(window.from / 1000);
+        args[baseArgs.length + 1] = Long.toString(window.to / 1000);
         ShaftSession session = new ShaftSession();
         session.finishBaseline();
         try (Cursor c = resolver.query(Media.EXTERNAL_CONTENT_URI, columns, where, args, null);
@@ -177,8 +180,8 @@ final class PhotoStore extends SQLiteOpenHelper {
         report.put("initialTimeMs", hasInitial ? initialTimeMs : JSONObject.NULL);
         report.put("lastScanEndMs", config.isNull("lastScanEndMs") ? JSONObject.NULL : config.optLong("lastScanEndMs"));
         report.put("ledgerCount", ledgerCount);
-        report.put("expectedPath", ShaftSession.DIRECTORY);
-        report.put("expectedOwner", ShaftSession.OWNER);
+        report.put("expectedPath", ShaftSession.EXPECTED_PATH_LABEL);
+        report.put("expectedOwner", ShaftSession.EXPECTED_OWNER_LABEL);
 
         int totalVisible = 0;
         int recent10mCount = 0;
@@ -224,7 +227,7 @@ final class PhotoStore extends SQLiteOpenHelper {
                     boolean inWindow = hasInitial && addedMs >= initialTimeMs && addedMs <= now;
                     boolean pathMatched = ShaftSession.matchesPath(path);
                     boolean ownerMatched = ShaftSession.matchesOwner(owner);
-                    boolean nameMatched = ShaftSession.matchesName(name);
+                    boolean nameMatched = ShaftSession.matchesName(path, name);
                     boolean ready = ShaftSession.matchesReady(pending, size);
 
                     if (addedMs >= recentCutoff && addedMs <= now) recent10mCount++;
