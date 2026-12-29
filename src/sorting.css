@@ -211,3 +211,29 @@
     transform: none;
   }
 }
+
+.sort-light {
+  position: fixed;
+  pointer-events: none;
+  z-index: 50;
+  translate: -50% -50%;
+  border-radius: 50%;
+}
+.sort-light.gather {
+  width: 72vw;
+  height: 3px;
+  background: linear-gradient(90deg, transparent, #72edff, white 40% 60%, #72edff, transparent);
+  box-shadow: 0 0 9px #8affff, 0 0 18px #318fff;
+}
+.sort-light.trail {
+  width: 38px;
+  height: 38px;
+  background: radial-gradient(white 8%, #b6fbff 24%, #2bbcff99 48%, transparent 70%);
+  box-shadow: 0 0 14px #297aff70;
+}
+.sort-light.arrival {
+  width: 68px;
+  height: 68px;
+  border: 2px solid white;
+  box-shadow: 0 0 5px #65faff, 0 0 15px #147eff, inset 0 0 9px #49dbff;
+}

@@ -144,6 +144,7 @@ def exercise(page):
     expect(curtain).to_have_css("opacity", "1")
     expect(curtain).to_contain_text("Spring")
     expect(curtain).to_contain_text("Sky")
+    expect(page.locator(".safe > header")).not_to_contain_text("松手归档到")
     expect(curtain).to_have_css("pointer-events", "none")
     touch("touchMove", 154, 475)
     expect(curtain).to_contain_text("原图保留")
@@ -174,6 +175,29 @@ def exercise(page):
     expect(page.locator(".diag-report")).to_contain_text("窗口漏斗：窗口内 13")
     page.get_by_role("button", name="返回").click()
     expect(page.locator(".settings")).to_have_count(0)
+
+    # Hold the ledger response to separate release feedback from confirmed arrival.
+    page.evaluate("""async () => {
+        const {picGrabStore:store} = await import('/src/native/picgrabPlugin.ts')
+        const archive = store.archivePhoto
+        store.archivePhoto = async options => {
+            await new Promise(resolve => window.ack = resolve)
+            return archive(options)
+        }
+    }""")
+    touch("touchStart", 154, 400)
+    expect(page.locator(".spoke")).to_have_count(2)
+    touch("touchMove", 154, 344)
+    expect(curtain).to_contain_text("Sky")
+    touch("touchEnd")
+    expect(page.locator(".gather")).to_have_count(1)
+    expect(page.locator(".safe")).to_contain_text("正在归档")
+    expect(page.locator(".trail, .arrival")).to_have_count(0)
+    page.evaluate("ack()")
+    expect(page.locator(".trail").first).to_have_css("pointer-events", "none")
+    expect(page.locator(".arrival")).to_have_count(1)
+    expect(page.locator("figure")).to_have_count(12)
+    expect(page.locator(".sort-light, .departing")).to_have_count(0)
 
 
 if __name__ == "__main__":
