@@ -1,0 +1,63 @@
+name: Android Release
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [closed]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+      VERSION: 0.1.${{ github.run_number }}
+    steps:
+      # Only build the commit already merged into main, never a PR head.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select the merged commit
+        run: |
+          git merge-base --is-ancestor "$MERGE_SHA" HEAD
+          git checkout --detach "$MERGE_SHA"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Build Android APK
+        run: |
+          sdkmanager "build-tools;36.0.0"
+          npm ci
+          npm run sync
+          ./android/gradlew -p android :app:assembleRelease \
+            -PpicgrabVersionCode="$((GITHUB_RUN_NUMBER + 1))" -PpicgrabVersionName="$VERSION"
+      - name: Sign and verify
+        env:
+          KEYSTORE: ${{ secrets.PICGRAB_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.PICGRAB_STORE_PASSWORD }}
+        run: |
+          key="$RUNNER_TEMP/picgrab.p12"
+          trap 'rm -f "$key"' EXIT
+          umask 077
+          printf '%s' "$KEYSTORE" | base64 --decode > "$key"
+          signer="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          "$signer" sign --ks "$key" --ks-pass env:STORE_PASSWORD --ks-key-alias picgrab \
+            --out "PicGrab-$VERSION.apk" android/app/build/outputs/apk/release/app-release-unsigned.apk
+          "$signer" verify --verbose "PicGrab-$VERSION.apk"
+      - name: Publish to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          gh release create "v$VERSION" "PicGrab-$VERSION.apk" --target "$MERGE_SHA" \
+            --title "PicGrab v$VERSION" --notes "Android · PR #$PR_NUMBER · $MERGE_SHA"

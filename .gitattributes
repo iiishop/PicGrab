@@ -1,0 +1,3 @@
+android/gradlew.bat text eol=crlf
+android/gradlew text eol=lf
+android/capacitor.settings.gradle whitespace=-blank-at-eof

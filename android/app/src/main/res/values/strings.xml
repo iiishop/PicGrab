@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">PicGrab</string>
+    <string name="title_activity_main">PicGrab</string>
+    <string name="package_name">com.iiishop.picgrab</string>
+    <string name="custom_url_scheme">com.iiishop.picgrab</string>
+</resources>
