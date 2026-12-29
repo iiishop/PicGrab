@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useReducedMotion } from 'motion/react'
 import { center, point, src, type Press } from './Gallery'
-import { arc, distance, ring, tracker, type Point, type Target } from './targets'
+import { arc, distance, dropTransform, ring, tracker, type Point, type Target } from './targets'
 import type { Subfolder, Theme } from './native/picgrabPlugin'
 
 type Props = {
@@ -192,12 +192,16 @@ export function Sorter({ press, theme, folders, close, create, commit, covered }
       interrupt()
     }
     const track = tracker(start, layout.targets)
+    const spokes = root.current!.querySelectorAll<HTMLElement>('.spoke')
     function move(e: PointerEvent) {
       if (!active.current || e.pointerId !== id) return
       const p = point(e),
         { moved, selected } = track(p)
       highlight(selected)
       if (moved && !reduced && pic.current) {
+        spokes.forEach((spoke, i) => {
+          spoke.style.transform = dropTransform(start, p, layout!.targets[i])
+        })
         pic.current.getAnimations().forEach((a) => a.cancel())
         const k = Math.min(1, 28 / (distance(p, layout!) || 1))
         pic.current.style.transform = `translate(${(p.x - layout!.x) * k}px,${(p.y - layout!.y) * k}px)`

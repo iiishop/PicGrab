@@ -119,7 +119,27 @@ def exercise(page):
     assert page.evaluate("calls") == 1
     expect(page.locator("figure")).to_have_count(13)
     expect(page.locator("aside")).to_have_count(0)
+    page.evaluate("""async () => {
+        const {picGrabStore:store} = await import('/src/native/picgrabPlugin.ts')
+        await store.createSubfolder({themeId:1, name:'Sky'})
+    }""")
     page.get_by_role("alert").click()
+    page.emulate_media(reduced_motion="no-preference")
+    touch("touchStart", 154, 400)
+    expect(page.locator(".spoke")).to_have_count(2)
+    touch("touchMove", 154, 344)
+    expect(page.locator(".drop.hit")).to_have_attribute("aria-label", "Sky")
+    top, bottom = page.locator(".spoke").evaluate_all("""nodes => nodes.map(node => {
+        const m = new DOMMatrix(getComputedStyle(node).transform)
+        return [m.m42, m.a]
+    })""")
+    assert top[0] < bottom[0] < 0 and top[1] > bottom[1] == 1
+    touch("touchMove", 154, 400)
+    expect(page.locator(".drop.hit")).to_have_count(0)
+    touch("touchEnd")
+    expect(page.locator(".sort")).to_have_count(0)
+    expect(page.locator("figure")).to_have_count(13)
+    assert page.evaluate("calls") == 1
     page.locator(".photo").first.click()
     expect(page.locator(".viewer")).to_have_css("background-color", "rgb(0, 0, 0)")
     page.keyboard.press("Escape")
