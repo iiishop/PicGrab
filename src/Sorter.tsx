@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import { createPortal, flushSync } from 'react-dom'
 import { useReducedMotion } from 'motion/react'
 import { center, src, type Press } from './Gallery'
+import { PhotoStack, animateCards } from './PhotoStack'
 import { dock } from './dock'
 import {
   dockWidth,
@@ -233,7 +234,9 @@ export function Sorter({ press, path, bottom, folders, directories, close, creat
         ? '从应用删除'
         : (t.folder?.name ?? (t.more ? '…' : bottom))
   const reduced = !!useReducedMotion()
-  const { photo, node, start, id } = press
+  const { photo, node, start, id, stack, batch } = press
+  const removal = batch ? `仅从应用移除 ${batch.length} 张，保留相册原图` : '只移除这一份，保留相册原图'
+  const pile = useRef<HTMLDivElement>(null)
   const fromLongPress = id >= 0
   const [layout, setLayout] = useState<ReturnType<typeof ring>>()
   const [zones, setZones] = useState<TopZone[]>([])
@@ -264,8 +267,8 @@ export function Sorter({ press, path, bottom, folders, directories, close, creat
     if (locked.current) return
     locked.current = true
     active.current = false
-    const img = pic.current
-    if (!img || immediate) {
+    const img = pile.current ?? pic.current
+    if (!img || (immediate && (!stack || document.hidden))) {
       close()
       return
     }
@@ -280,6 +283,7 @@ export function Sorter({ press, path, bottom, folders, directories, close, creat
       easing: ease,
     }).onfinish = close
     if (!reduced) {
+      if (stack) return animateCards(img, stack, true)
       img.animate([{ translate: getComputedStyle(img).translate }, { translate: 'none' }], {
         duration: 150,
         easing: ease,
@@ -308,13 +312,14 @@ export function Sorter({ press, path, bottom, folders, directories, close, creat
     commit({ folder: t.folder, action: t.action }, (success) => {
       clearTimeout(timer)
       if (success) {
-        if (pic.current && goal.isConnected && !document.hidden) {
+        const image = pile.current ?? pic.current
+        if (image && goal.isConnected && !document.hidden) {
           const fly = !!t.folder || t.action === 'copy'
           if (mode === 'drag' && fly && !reduced && glow) {
             gather(glow)
             const rect = glow.getBoundingClientRect()
             const from = { x: rect.x + rect.width / 2, y: rect.y + 55 }
-            const path = arc(from, center(goal), center(pic.current))
+            const path = arc(from, center(goal), center(image))
             light(
               'trail',
               from,
@@ -326,7 +331,7 @@ export function Sorter({ press, path, bottom, folders, directories, close, creat
               100,
             )
           }
-          depart(pic.current, goal, fly, reduced)
+          depart(image, goal, fly, reduced)
         }
         close()
       } else {
@@ -389,13 +394,18 @@ export function Sorter({ press, path, bottom, folders, directories, close, creat
       const result = track(p)
       const { moved } = result
       const t = result.selected
-      if (t && (t.more || t.folder) && distance(p, t) <= 36 && !menu?.engaged() && menu?.hub !== t)
-        enter(t)
+      if (t && (t.more || t.folder) && distance(p, t) <= 36 && !menu?.engaged() && menu?.hub !== t) enter(t)
       const dockSelected = menu && moved ? menu.move(p, result.selected) : undefined
       const inDock = !!(menu && menu.engaged())
       const topSelected = !inDock && moved && trackTop ? trackTop(p) : undefined
       const selected = inDock ? dockSelected : (topSelected ?? result.selected)
       highlight(selected)
+      if (moved && pile.current) {
+        // Keep the pile beside the open list and clear of the destination caption.
+        const x = Math.max(44, Math.min(p.x, bounds.width - 44 - (inDock ? dockWidth * 1.27 : 0)))
+        const y = Math.max(114, Math.min(p.y, bounds.height - 102))
+        pile.current.style.transform = shift(origin, { x, y })
+      }
       if (moved && !reduced && pic.current) {
         if (!menu)
           spokes.forEach((spoke, i) => {
@@ -414,6 +424,7 @@ export function Sorter({ press, path, bottom, folders, directories, close, creat
       menu?.stop()
       setDockEngaged(false)
       if (!result.moved) {
+        if (batch) return cancel()
         show('tap')
         return
       }
@@ -474,7 +485,8 @@ export function Sorter({ press, path, bottom, folders, directories, close, creat
     }
   }, [layout, zones, covered, list, reduced, fromLongPress])
   const selection = mode === 'drag' ? hover : undefined
-  const parent = selection?.angle === 0 ? snapshot.find(d => d.id === selection.folder?.parentId) : undefined
+  const parent =
+    selection?.angle === 0 ? snapshot.find((d) => d.id === selection.folder?.parentId) : undefined
   const showDragTopZones = fromLongPress && mode === 'drag' && !writing
   const prompt = slow
     ? hover?.action === 'copy'
@@ -522,7 +534,7 @@ export function Sorter({ press, path, bottom, folders, directories, close, creat
                     {selection.action === 'copy'
                       ? '复制到根目录 · 原位保留'
                       : selection.action === 'delete'
-                        ? '只移除这一份，保留相册原图'
+                        ? removal
                         : (selection.folder?.name ??
                           (bottom === '不属于' ? '退回上一级' : bottom + ' · 原图保留'))}
                   </strong>
@@ -548,11 +560,7 @@ export function Sorter({ press, path, bottom, folders, directories, close, creat
                         {z.action === 'copy' ? <CopyIcon /> : <TrashIcon />}
                         <b>{label(z)}</b>
                       </span>
-                      {on && (
-                        <small>
-                          {z.action === 'copy' ? '原位保留，不改相册' : '只移除这一份，保留相册原图'}
-                        </small>
-                      )}
+                      {on && <small>{z.action === 'copy' ? '原位保留，不改相册' : removal}</small>}
                     </div>
                   )
                 })}
@@ -606,7 +614,20 @@ export function Sorter({ press, path, bottom, folders, directories, close, creat
                 ))}
               </>
             )}
-            <img ref={pic} className="mini" style={pos(layout)} src={src(photo)} alt="" />
+            {stack && batch ? (
+              <PhotoStack
+                ref={pile}
+                stack={stack}
+                count={batch.length}
+                reduced={reduced}
+                position={{
+                  x: start.x - (root.current?.offsetLeft ?? 0),
+                  y: start.y - (root.current?.offsetTop ?? 0),
+                }}
+              />
+            ) : (
+              <img ref={pic} className="mini" style={pos(layout)} src={src(photo)} alt="" />
+            )}
             {layout.targets.map((t) => {
               const on = hover === t
               return (
@@ -647,7 +668,11 @@ export function Sorter({ press, path, bottom, folders, directories, close, creat
         {layout && list && (
           <div className="sheet">
             <header>
-              <img className="mini" ref={pic} src={src(photo)} alt="" />
+              {stack && batch ? (
+                <PhotoStack ref={pile} stack={stack} count={batch.length} reduced={reduced} />
+              ) : (
+                <img className="mini" ref={pic} src={src(photo)} alt="" />
+              )}
               <strong>{slow ? prompt : path}</strong>
               <button onClick={() => !writing && show('tap')}>返回</button>
             </header>

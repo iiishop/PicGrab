@@ -11,10 +11,10 @@ from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
 
-def exercise(page, reduced=False, children=False):
+def exercise(page, reduced=False, children=False, batch=False):
     page.goto("http://127.0.0.1:5232")
     expect(page.locator(".primary")).to_be_visible()
-    page.evaluate("""async children => {
+    page.evaluate("""async ([children,batch]) => {
         const {picGrabStore:s} = await import('/src/native/picgrabPlugin.ts')
         const names = ['星海','山岚','云间','夏日','月光','花火','青空','冬雪','晨曦','湖畔','夜景','风铃','森林','海岸','小径','雨季']
         window.add = async n => {
@@ -28,7 +28,7 @@ def exercise(page, reduced=False, children=False):
             const sort = s.sortPhoto
             s.sortPhoto = o => { calls.push(o); return sort(o) }
         } else await add(6)
-        for(let i=1;i<=8;i++){
+        for(let i=1;i<=(batch ? 18 : 8);i++){
           const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 240"><defs><linearGradient id="sky" x2="0" y2="1"><stop stop-color="hsl('+i*42+',48%,53%)"/><stop offset="1" stop-color="#fee3c2"/></linearGradient></defs><rect width="200" height="240" fill="url(#sky)"/><circle cx="'+(40+i*14)+'" cy="80" r="30" fill="#fff6d7"/><path d="M0 170L84 110L200 176V240H0Z" fill="#253456" opacity=".52"/><path d="M0 210L160 135L200 160V240H0Z" fill="#263049"/></svg>'
           s.simulateSave({mediaId:i, addedAtMs:Date.now(), width:200, height:240,
             uri:'data:image/svg+xml,'+encodeURIComponent(svg),displayName:'sample'+i})
@@ -42,7 +42,7 @@ def exercise(page, reduced=False, children=False):
             dot.style.left=e.clientX-13+'px'
             dot.style.top=e.clientY-13+'px'
           },true)
-    }""", children)
+    }""", [children, batch])
     page.locator(".primary").click()
     session = page.context.new_cdp_session(page)
     pause = page.wait_for_timeout
@@ -126,6 +126,111 @@ def exercise(page, reduced=False, children=False):
             pause(400)
 
         pause(500)
+        if batch:
+            photos = page.locator(".photo")
+            checked = page.locator(".photo[aria-pressed=true]")
+            scroll = page.locator(".panel > .scroll").first
+            expect(photos).to_have_count(18)
+            page.get_by_text("多选", exact=True).tap()
+            for i in [0, 1, 3, 4, 6]:
+                photos.nth(i).tap()
+                pause(150)
+            expect(checked).to_have_count(5)
+            selected = checked.evaluate_all("es=>es.map(e=>+e.dataset.entry)")
+            scroll.evaluate("e=>e.scrollTo(0,500)")
+            pause(400)
+
+            def grab(target, count):
+                rect = target.bounding_box()
+                send("Start", (rect["x"]+rect["width"]/2, rect["y"]+rect["height"]/2))
+                expect(page.locator(".safe")).to_be_visible()
+                if count > 1:
+                    expect(page.locator(".stack b")).to_have_text(str(count))
+                    expect(page.locator(".stack img").first).to_have_attribute(
+                        "src", target.locator("img").get_attribute("src"))
+                pause(540)
+
+            def drag_to(selector):
+                rect = page.locator(selector).bounding_box()
+                x, y = rect["x"]+rect["width"]/2, rect["y"]+rect["height"]/2
+                move(x, y, 10)
+                pause(440)
+                return y
+
+            grab(photos.nth(3), 5)
+            drag_to(".drop.hide")
+            move(208, 620, 12)
+            expect(page.locator(".drop.hit")).to_have_count(0)
+            finish()
+            expect(checked).to_have_count(5)
+            assert page.evaluate("calls.length") == 0
+            grab(photos.nth(3), 5)
+            drag_to(".drop.hide")
+            y = drag_to('.drop[aria-label="甲"]')
+            opened()
+            select(y)
+            pause(400)
+            finish()
+            expect(photos).to_have_count(13)
+            expect(checked).to_have_count(0)
+            assert sorted(page.evaluate("calls.map(c=>c.entryId)")) == sorted(selected)
+            assert page.evaluate("calls.every(c=>c.targetDirectoryId===2 && c.viaDirectoryId===1)")
+            assert page.evaluate("async()=> (await store.listDirectoryPhotos({directoryId:1})).photos.length") == 0
+            assert page.evaluate("async()=> (await store.listDirectoryPhotos({directoryId:2})).photos.length") == 5
+            page.get_by_text("撤销", exact=True).tap()
+            expect(photos).to_have_count(18)
+            pause(620)
+            assert scroll.evaluate("e=>e.scrollTop") == 500
+            assert page.evaluate("async()=> (await store.listDirectories()).directories.every(d=>!d.photoCount)")
+
+            page.get_by_text("多选", exact=True).tap()
+            for i in [3, 4]:
+                photos.nth(i).tap()
+            grab(photos.nth(3), 2)
+            drag_to(".top-zone.delete")
+            expect(page.locator(".destination")).to_contain_text("仅从应用移除 2 张")
+            finish("Cancel")
+            expect(checked).to_have_count(2)
+            page.evaluate("""() => {
+                const copy = store.duplicatePhotoToRoot
+                window.copies = []
+                store.duplicatePhotoToRoot = o => {
+                    copies.push(o.entryId)
+                    if (copies.length === 2) throw Error("synthetic failure")
+                    return copy(o)
+                }
+            }""")
+            grab(photos.nth(3), 2)
+            drag_to(".top-zone.copy")
+            finish()
+            expect(checked).to_have_count(1)
+            expect(page.get_by_role("alert")).to_contain_text("成功 1 张，失败 1 张")
+            checked.first.scroll_into_view_if_needed()
+            grab(checked.first, 1)
+            drag_to(".top-zone.copy")
+            finish()
+            expect(photos).to_have_count(20)
+            assert page.evaluate("copies.length===3 && copies[0]!==copies[1] && copies[1]===copies[2]")
+
+            add_paths(["乙", "丙", "丁", "戊", "己", "庚"])
+            page.get_by_text("多选", exact=True).tap()
+            for i in range(12):
+                photos.nth(i).tap()
+            scroll.evaluate("e=>e.scrollTo(0,500)")
+            pause(350)
+            grab(photos.nth(3), 12)
+            drag_to('.drop[aria-label="…"]')
+            expect(page.locator(".dock-item")).to_have_count(7)
+            finish()
+            expect(checked).to_have_count(12)
+            grab(photos.nth(3), 12)
+            drag_to(".drop.hide")
+            finish()
+            expect(photos).to_have_count(8)
+            page.get_by_text("撤销", exact=True).first.tap()
+            expect(photos).to_have_count(20)
+            return
+
         begin("甲", 1)
         opened()
         expect(page.locator(".drop.hit")).to_have_attribute("aria-label", "甲")
@@ -316,12 +421,13 @@ if __name__ == "__main__":
             size = {"width": 412, "height": 915}
             video = {"record_video_dir": sys.argv[1], "record_video_size": size} if len(sys.argv) > 1 else {}
             try:
-                for children, reduced in [(True, False), (True, True), (False, True), (False, False)]:
+                for children, reduced, batch in [(True, False, True), (True, False, False), (True, True, False),
+                                                  (False, True, False), (False, False, False)]:
                     page = browser.new_page(viewport=size, has_touch=True, is_mobile=True,
                                             reduced_motion="reduce" if reduced else "no-preference",
                                             **({} if reduced else video))
                     page.set_default_timeout(4500)
-                    exercise(page, reduced, children)
+                    exercise(page, reduced, children, batch)
                     page.close()
             finally:
                 browser.close()
