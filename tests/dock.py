@@ -9,7 +9,7 @@ from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
 
-def exercise(page):
+def exercise(page, reduced=False):
     page.goto("http://127.0.0.1:5232")
     expect(page.locator(".primary")).to_be_visible()
     page.evaluate("""async () => {
@@ -71,6 +71,41 @@ def exercise(page):
         expect(page.locator(".sort")).to_have_count(0)
         pause(350)
 
+    def check_row(name, y):
+        expect(hit).to_have_text(name)
+        box = hit.bounding_box()
+        center = box["y"] + box["height"] / 2
+        assert abs(center - y) < 1, (name, center, y)
+        assert box["width"] > 138 and abs(box["x"] + box["width"] - 412) < 1
+        if reduced:
+            mini = page.locator(".safe > .mini").bounding_box()
+            assert mini["x"] + mini["width"] < dots.bounding_box()["x"]
+        if name == "云间" and len(sys.argv) > 1:
+            mode = "reduced" if reduced else "default"
+            page.screenshot(path=Path(sys.argv[1]) / f"dock-{mode}.png")
+
+    if reduced:
+        load(7)
+        start(7)
+        expect(page.locator(".dock-shade")).to_have_css("opacity", "1")
+        for y, name in [(320, "云间"), (200, "星海"), (560, "青空")]:
+            move(340, y, 5)
+            check_row(name, y)
+        finish("Cancel")
+        load(16)
+        start(16)
+        for edge, center, name in [(741, 714, "雨季"), (90, 114, "星海")]:
+            move(350, edge, 8)
+            expect(hit).to_have_text(name)
+            page.wait_for_function("""y => {
+                const r = document.querySelector('.dock-item.hit')?.getBoundingClientRect()
+                return r && Math.abs(r.y + r.height / 2 - y) < 1
+            }""", arg=center)
+            check_row(name, center)
+        finish("Cancel")
+        expect(page.locator(".photo")).to_have_count(8)
+        return
+
     pause(450)
     start(6)
     expect(dots).to_have_count(0)
@@ -102,7 +137,7 @@ def exercise(page):
     move(340, 200, 10)
     move(341, 560, 55)
     move(340, 320, 34)
-    expect(hit).to_have_text("云间")
+    check_row("云间", 320)
     sizes = page.locator(".dock-item").evaluate_all("els=>els.map(e=>e.getBoundingClientRect().width)")
     assert sizes[2] > sizes[1] > sizes[0] > 138
     assert abs(hit.bounding_box()["x"] + sizes[2] - 412) < 1
@@ -149,12 +184,15 @@ if __name__ == "__main__":
             browser = pw.chromium.launch()
             size = {"width": 412, "height": 915}
             video = {"record_video_dir": sys.argv[1], "record_video_size": size} if len(sys.argv) > 1 else {}
-            page = browser.new_page(viewport=size, has_touch=True, is_mobile=True, **video)
-            page.set_default_timeout(4500)
             try:
-                exercise(page)
+                for reduced in (True, False):
+                    page = browser.new_page(viewport=size, has_touch=True, is_mobile=True,
+                                            reduced_motion="reduce" if reduced else "no-preference",
+                                            **({} if reduced else video))
+                    page.set_default_timeout(4500)
+                    exercise(page, reduced)
+                    page.close()
             finally:
-                page.close()
                 browser.close()
     finally:
         server.terminate()

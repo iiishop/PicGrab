@@ -52,7 +52,8 @@ export function dock(
       spread = clamp((progress - 0.44) / 0.56)
     const pivot = hub.x + (g.pivot - hub.x) * progress
     shade.style.opacity = String(progress)
-    if (!reduced) pic.style.translate = shift * progress + 'px'
+    // Reduced motion snaps progress to 0 or 1, keeping the preview clear of the rows.
+    pic.style.translate = shift * progress + 'px'
     spokes.forEach((node, i) => {
       const t = targets[i]
       if (!progress) {

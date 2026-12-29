@@ -710,7 +710,7 @@ aside button:last-child {
     transition: none !important;
   }
   button:active,
-  .hit,
+  .drop.hit,
   .selector i,
   .photo:hover img,
   button:hover {
