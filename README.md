@@ -21,6 +21,8 @@ npm run android
 
 打开「分拣」即在根目录。长按图片拖到子目录，松手后仍在当前层。点顶部目录条进入下一级，点「＋ 新建」继续细分。下拖在根目录暂缓分拣，在子目录退回上一级。点「暂不分拣」可恢复或直接分拣，操作后可在底部撤销。也可以打开预览后点「分拣」选目录。
 
+长按目录条中的文件夹，拖到同层文件夹上松手可整树移入。拖到顶部「返回」提升一层，在目录条左右边缘停留可滚动。遇到重名可取消、逐层合并，或二次确认替换。替换会把目标原有的整棵目录移到同层「替换备份 N」，打开即可找回。移动只调整 PicGrab 归档副本，原始相册和已传电脑的文件保持原位。系统图库更新中断时，重启会按已提交的目录重试。
+
 每层按成功分拣次数排序，超过六个目录时，拖到右下「…」可在同一次手势中选择全部目录。沿列表上下边缘滚动，向左退出可改选水滴。手机副本写入 `Pictures/PicGrab/<相对目录>/`，退回根目录时如 Shaft 原图已不可用，会在 `Pictures/PicGrab/` 保留副本。图片库 v3 和传输库 v2 不支持降级。
 
 - 监听时查询系统图库中 `Pictures/` 根目录、`Pictures/ShaftImages*` 与 `DCIM/ShaftImages*` 下的元数据。来源放行空值（Android 14+ / 国产 ROM 隐藏第三方包名时）、`ceui.pixiv*`、`ceui.lisa.pixiv` 与 `com.vivo.xspace`，排除无关来源；`Pictures/` 根目录要求匹配 7–11 位 Pixiv 作品 ID 命名（排除 `IMG_`、`Screenshot_`、`mmexport` 等非作品图），尚未发布或大小为零的图片不会触发。
@@ -37,7 +39,7 @@ npm run android
 ## 开发
 
 - 运行 `node --test tests/*.mjs` 检查去重和分列。界面采用 [StyleKit Apple 风格](https://www.stylekit.top/api/design/apple-style/design.md?locale=zh)，常规过渡 500 ms。系统减弱动态时保留文字提示与短淡换。
-- 可选的浏览器回归用 `uv run --with playwright playwright install chromium` 准备浏览器，再运行 `uv run tests/browser.py`。脚本启动本地 Vite，使用内存 Mock 验证来图、长按点选、重复提交和失败复位。再运行 `uv run tests/dock.py` 检查 6、7、16 项触摸拖选，可追加目录参数保存录屏。
+- 可选的浏览器回归用 `uv run --with playwright playwright install chromium` 准备浏览器，再运行 `uv run tests/browser.py`。脚本启动本地 Vite，使用内存 Mock 验证来图、长按点选、重复提交和失败复位。再运行 `uv run tests/dock.py` 检查 6、7、16 项触摸拖选，可追加目录参数保存录屏。运行 `uv run tests/folders.py` 验证目录拖放和重名选择，同样可追加录屏目录。
 
 - 修改 `src/` 下的 React 页面后，执行 `npm run sync` 再在 Android Studio 中重新运行。该命令会做 TypeScript 类型检查、Vite 构建并将资源和插件同步到 `android/`。
 - `npm run dev` 仅供本地快速预览，使用空的内存 Mock，刷新会重置。原生功能需在 Android 上验证。

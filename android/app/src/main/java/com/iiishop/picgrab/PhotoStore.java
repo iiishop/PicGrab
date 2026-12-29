@@ -57,6 +57,10 @@ final class PhotoStore extends SQLiteOpenHelper {
         for (String sql : Ledger.DIRECTORY_V3) db.execSQL(sql);
     }
 
+    @Override public void onOpen(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS archive_paths(media_id INTEGER PRIMARY KEY REFERENCES photos)");
+    }
+
     SQLiteDatabase db() { return getWritableDatabase(); }
 
     private static JSObject row(Cursor c) {

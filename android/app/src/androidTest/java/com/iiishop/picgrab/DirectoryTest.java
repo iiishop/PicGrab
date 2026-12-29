@@ -32,6 +32,10 @@ public class DirectoryTest {
     private final List<Uri> fixtures = new ArrayList<>();
 
     private Uri image(String path) throws Exception {
+        return image(path, 0);
+    }
+
+    private Uri image(String path, int color) throws Exception {
         ContentValues values = new ContentValues();
         values.put(Media.DISPLAY_NAME, "directory-test.png");
         values.put(Media.MIME_TYPE, "image/png");
@@ -40,7 +44,9 @@ public class DirectoryTest {
         assertNotNull(uri);
         fixtures.add(uri);
         try (OutputStream out = resolver.openOutputStream(uri)) {
-            assertTrue(Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, out));
+            Bitmap bitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888);
+            bitmap.eraseColor(color);
+            assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out));
         }
         return uri;
     }
@@ -322,6 +328,107 @@ public class DirectoryTest {
         } finally {
             for (Uri uri : fixtures) if (exists(uri)) resolver.delete(uri, null, null);
             SQLiteDatabase.deleteDatabase(new File(dir, "picgrab.db"));
+            dir.delete();
+        }
+    }
+    @Test public void folderTreeMovesAtomicallyAndReplaysCopiesAndQueue() throws Exception {
+        File dir = Files.createTempDirectory(app.getCacheDir().toPath(), "tree-").toFile();
+        Context isolated = new ContextWrapper(app) {
+            @Override public File getNoBackupFilesDir() { return dir; }
+        };
+        try {
+            Uri a = image("Pictures/", 0xffff0000), b = image("Pictures/", 0xff0000ff);
+            String first = a.getLastPathSegment(), second = b.getLastPathSegment();
+            String source, parent, nested, empty, destination, leaf;
+            Uri archived, existing;
+            try (PhotoStore store = new PhotoStore(isolated); TransferHub hub = new TransferHub(isolated)) {
+                Archives archives = new Archives(isolated, store, hub);
+                for (Uri uri : fixtures) store.db().execSQL(Ledger.DISCOVER,
+                        new Object[]{uri.getLastPathSegment(), uri.toString(), "same.png", 8, 8, 1, 1});
+                source = store.createDirectory(null, "A").optString("id");
+                nested = store.createDirectory(source, "X").optString("id");
+                empty = store.createDirectory(nested, "空").optString("id");
+                parent = store.createDirectory(null, "B").optString("id");
+                archives.sort(first, source);
+                archives.sort(first, nested);
+                archived = copy(store, first);
+                assertEquals(1, resolver.delete(a, null, null));
+                assertThrows(IllegalArgumentException.class, () -> archives.moveDirectory(source, empty, null, null));
+                store.db().execSQL("CREATE TEMP TRIGGER fail_move BEFORE UPDATE ON themes WHEN OLD.name='A/X' " +
+                        "BEGIN SELECT RAISE(ABORT,'injected'); END");
+                assertThrows(android.database.sqlite.SQLiteException.class,
+                        () -> archives.moveDirectory(source, parent, null, null));
+                assertEquals("A/X/空", store.directory(empty).optString("relativePath"));
+                assertTrue(store.directory(source).isNull("parentId"));
+                store.db().execSQL("DROP TRIGGER fail_move");
+                archives.moveDirectory(source, parent, null, null);
+                assertEquals("B/A/X/空", store.directory(empty).optString("relativePath"));
+                assertEquals("B/A/X", hub.snapshot(1).items.get(0).relativeDir);
+                archives.moveDirectory(source, null, null, null);
+                assertTrue(store.directory(source).isNull("subfolderId"));
+                destination = store.createDirectory(parent, "a").optString("id");
+                leaf = store.createDirectory(destination, "x").optString("id");
+                archives.sort(second, parent);
+                archives.sort(second, destination);
+                archives.sort(second, leaf);
+                existing = copy(store, second);
+                String token = archives.moveDirectory(source, parent, null, null)
+                        .getJSONObject("conflict").getString("token");
+                store.createDirectory(destination, "新增");
+                assertTrue(archives.moveDirectory(source, parent, "replace", token).has("conflict"));
+                assertEquals("A/X", store.directory(nested).optString("relativePath"));
+                token = archives.moveDirectory(source, parent, null, null).getJSONObject("conflict").getString("token");
+                // Stop immediately after the database commit, before either outbox has run.
+                new DirectoryMove(store).apply(source, parent, "merge", token);
+            }
+            try (PhotoStore store = new PhotoStore(isolated); TransferHub hub = new TransferHub(isolated)) {
+                Archives archives = new Archives(isolated, store, hub);
+                archives.recover();
+                assertEquals("B/a/x/空", store.directory(empty).optString("relativePath"));
+                assertEquals(2, store.directory(leaf).optInt("photoCount"));
+                assertEquals(2, hub.snapshot(10).waiting);
+                for (TransferEngine.Job j : hub.snapshot(10).items) assertEquals("B/a/x", j.relativeDir);
+                for (Uri uri : new Uri[]{archived, existing}) {
+                    try (InputStream in = resolver.openInputStream(uri)) {
+                        assertEquals(uri.equals(archived) ? 0xffff0000 : 0xff0000ff, BitmapFactory.decodeStream(in).getPixel(0, 0));
+                    }
+                    try (android.database.Cursor c = resolver.query(uri, new String[]{Media.RELATIVE_PATH}, null, null, null)) {
+                        assertTrue(c.moveToFirst());
+                        assertEquals("pictures/picgrab/b/a/x/", c.getString(0).toLowerCase(java.util.Locale.ROOT));
+                    }
+                }
+                String old = store.createDirectory(null, "A").optString("id");
+                String token = archives.moveDirectory(destination, null, null, null).getJSONObject("conflict").getString("token");
+                String backup = archives.moveDirectory(destination, null, "replace", token).getString("backup");
+                assertEquals(backup, store.directory(old).optString("relativePath"));
+                assertEquals("a/x/空", store.directory(empty).optString("relativePath"));
+                assertTrue(exists(b));
+                // Make the offline jobs eligible without waiting on the undo timer.
+                try (TransferStore queue = new TransferStore(isolated)) {
+                    queue.getWritableDatabase().execSQL("UPDATE transfer_jobs SET eligible_at_ms=0");
+                    assertEquals(1, hub.flush((job, path, name, hash, size, in) -> {
+                        assertEquals("a/x", path);
+                        assertEquals(8, BitmapFactory.decodeStream(in).getWidth());
+                        archives.moveDirectory(destination, parent, null, null);
+                        return new TransferTarget.WriteReceipt(true, path + "/" + name, false, size);
+                    }, null).saved);
+                    queue.getWritableDatabase().execSQL("UPDATE transfer_jobs SET eligible_at_ms=0");
+                    assertEquals(1, hub.flush((job, path, name, hash, size, in) -> {
+                        assertEquals("B/a/x", path);
+                        return new TransferTarget.WriteReceipt(true, path + "/" + name, false, size);
+                    }, null).saved);
+                    assertEquals(2, hub.snapshot(10).saved);
+                    for (TransferEngine.Job j : hub.snapshot(10).items) assertEquals("B/a/x", j.phoneRelativeDir);
+                    assertEquals(0, hub.flush((job, path, name, hash, size, in) -> {
+                        throw new AssertionError("unexpected duplicate");
+                    }, null).attempted);
+                }
+                assertEquals(0, store.list("PRAGMA foreign_key_check").length());
+            }
+        } finally {
+            for (Uri uri : fixtures) if (exists(uri)) resolver.delete(uri, null, null);
+            SQLiteDatabase.deleteDatabase(new File(dir, "picgrab.db"));
+            SQLiteDatabase.deleteDatabase(new File(dir, "transfer_queue.db"));
             dir.delete();
         }
     }

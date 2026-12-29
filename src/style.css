@@ -638,7 +638,7 @@ aside button:last-child {
 }
 .news {
   position: absolute;
-  top: 56px;
+  top: 114px;
   align-self: center;
 }
 .viewer {
@@ -810,4 +810,71 @@ nav [aria-pressed='true'] svg .folder-body {
 }
 .directory-strip + .scroll .tip {
   margin: 4px 0 14px;
+}
+
+.folder-ghost {
+  position: fixed;
+  transform: translate(-50%, -50%) rotate(-3deg);
+  pointer-events: none;
+  z-index: 90;
+  background: white;
+  border-radius: 16px;
+  padding: 10px 18px;
+  max-width: 146px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 6px 24px #00377438;
+  color: var(--color-system-blue);
+  font-weight: 600;
+}
+.panel button[data-folder], .panel button[data-up] {
+  transition-duration: 100ms;
+}
+.folder-origin {
+  opacity: .4;
+}
+.panel button.folder-hit {
+  transition: none;
+  background: var(--color-system-blue);
+  color: white;
+  box-shadow: 0 0 0 4px #0071e32b;
+}
+.folder-hit small {
+  color: inherit;
+}
+.news.folder-news {
+  top: auto;
+  bottom: calc(104px + var(--bottom));
+  max-width: 90%;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+.folder-conflict {
+  border: 0;
+  border-radius: var(--radius-cards);
+  color: var(--text);
+  width: min(90vw, 420px);
+  padding: 0;
+  overflow-wrap: anywhere;
+}
+.folder-conflict::backdrop {
+  background: #18213859;
+}
+.folder-conflict section {
+  padding: 24px;
+}
+.folder-conflict h2 {
+  font-size: 21px;
+  margin: 0;
+}
+.folder-conflict p {
+  margin-top: 14px;
+  font-size: 15px;
+}
+.folder-conflict footer {
+  gap: 10px;
+}
+.folder-conflict .replace {
+  color: #bd2424;
 }

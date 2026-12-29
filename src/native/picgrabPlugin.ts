@@ -36,7 +36,15 @@ export type PicGrabState = Photos & {
   directories: Directory[]
 }
 
+export type FolderMove = { sourceId: number; parentId: number | null; action?: 'merge' | 'replace'; token?: string }
+export type Conflict = {
+  token: string; source: string; target: string
+  photos: number; folders: number; incoming: number; children: number
+}
+type FolderResult = { path?: string; backup?: string; conflict?: Conflict; pending?: boolean }
+
 export interface PicGrabStore {
+  moveDirectory(options: FolderMove): Promise<FolderResult>
   bootstrap(): Promise<PicGrabState>
   initialize(options: { initialTimeMs: number }): Promise<PicGrabState>
   updateInitialTime(options: { newInitialTimeMs: number }): Promise<{ scanned: boolean; addedCount: number }>
@@ -120,14 +128,21 @@ export function createMockPicGrabStore(sources: SourcePhoto[] = []) {
     return result
   }
 
+  let lastId = 0
   function add(parent: Directory | undefined, name: string) {
-    const id = directories.length + 1
+    const id = ++lastId
     const item = {
       id, name, createdAtMs: Date.now(), parentId: parent?.id ?? null, sortCount: 0, photoCount: 0,
       subfolderId: parent ? id : null, relativePath: parent ? parent.relativePath + '/' + name : name,
     }
     directories.push(item)
     return item
+  }
+
+  function queue() {
+    return (globalThis as {
+      __picgrabMockTransfer?: { enqueue(m: number, d: string, f: string): void; cancel(m: number): void }
+    }).__picgrabMockTransfer
   }
 
   function move(row: PicGrabPhoto, toDirectoryId: number | null, countedSort: boolean) {
@@ -143,9 +158,7 @@ export function createMockPicGrabStore(sources: SourcePhoto[] = []) {
     row.deferredAtMs = null
     row.assignedSubfolderId = target?.subfolderId ?? null
     row.storedUri = target || unavailable.has(mediaId) ? row.uri : null
-    const hook = (globalThis as {
-      __picgrabMockTransfer?: { enqueue(m: number, d: string, f: string): void; cancel(m: number): void }
-    }).__picgrabMockTransfer
+    const hook = queue()
     if (target) hook?.enqueue(mediaId, target.relativePath, row.displayName)
     else hook?.cancel(mediaId)
     return { mediaId, fromDirectoryId, toDirectoryId, wasDeferred, countedSort }
@@ -194,6 +207,65 @@ export function createMockPicGrabStore(sources: SourcePhoto[] = []) {
         }
       }
       return { addedCount: index.size - before }
+    },
+    async moveDirectory({ sourceId, parentId, token, action }) {
+      const source = find(sourceId)
+      const parent = parentId == null ? undefined : find(parentId)
+      const child = (id: number | null, name: string) => directories.find(d =>
+        d.parentId === id && d.name.toLowerCase() === name.toLowerCase())
+      const tree = (root: Directory) => directories.filter(d =>
+        d === root || d.relativePath.startsWith(root.relativePath + '/'))
+      const items = tree(source)
+      const other = child(parentId, source.name)
+      if (source.parentId === parentId || (parent && items.includes(parent)) || (other && tree(other).includes(source)))
+        throw new Error('不能移入自身、后代或覆盖上级目录')
+      const result: FolderResult = { path: source.relativePath }
+      const path = (d: Directory) => (d.parentId == null ? '' : find(d.parentId).relativePath + '/') + d.name
+      const changed = new Set(items)
+      if (other) {
+        const old = tree(other)
+        const count = (nodes: Directory[]) => nodes.reduce((n, d) => n + d.photoCount, 0)
+        const revision = JSON.stringify([sourceId, parentId, items, old, [...rows.values()].map(r => [r.mediaId, r.assignedDirectoryId])])
+        if (!action || revision !== token) return { conflict: {
+          token: revision, source: source.relativePath, target: other.relativePath,
+          photos: count(old), folders: old.length - 1, incoming: count(items), children: items.length - 1,
+        }}
+        if (action === 'replace') {
+          let n = 1
+          while (child(parentId, '替换备份 ' + n)) n++
+          other.name = '替换备份 ' + n
+          for (const d of old.sort((a,b) => a.relativePath.length - b.relativePath.length)) {
+            d.relativePath = path(d)
+            changed.add(d)
+          }
+          result.backup = other.relativePath
+        }
+      } else if (action) throw new Error('目录已变化，请重新拖动')
+      const targets = new Map<number, Directory>()
+      for (const d of items.sort((a,b) => a.relativePath.length - b.relativePath.length)) {
+        const next = d === source ? parentId : targets.get(d.parentId!)!.id
+        const match = child(next, d.name)
+        if (match && match !== d) {
+          match.sortCount += d.sortCount
+          match.photoCount += d.photoCount
+          directories.splice(directories.indexOf(d), 1)
+          targets.set(d.id, match)
+        } else {
+          d.parentId = next
+          d.subfolderId = next == null ? null : d.id
+          d.relativePath = path(d)
+          targets.set(d.id, d)
+        }
+      }
+      for (const row of rows.values()) {
+        const d = row.assignedDirectoryId == null ? undefined : targets.get(row.assignedDirectoryId) ?? find(row.assignedDirectoryId)
+        if (!d || (!targets.has(row.assignedDirectoryId!) && !changed.has(d))) continue
+        row.assignedDirectoryId = d.id
+        row.assignedSubfolderId = d.subfolderId
+        queue()?.enqueue(row.mediaId, d.relativePath, row.displayName)
+      }
+      result.path = targets.get(sourceId)!.relativePath
+      return result
     },
     async createDirectory({ parentId, name }) {
       const parent = parentId === null ? undefined : find(parentId)

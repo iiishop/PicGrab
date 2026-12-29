@@ -74,7 +74,8 @@ final class TransferStore extends SQLiteOpenHelper implements TransferEngine.Sto
         if (j.remotePath != null) v.put("remote_path", j.remotePath); else v.putNull("remote_path");
         if (j.lastError != null) v.put("last_error", j.lastError); else v.putNull("last_error");
         if (j.lastErrorCode != null) v.put("last_error_code", j.lastErrorCode); else v.putNull("last_error_code");
-        getWritableDatabase().insertWithOnConflict("transfer_jobs", null, v, SQLiteDatabase.CONFLICT_REPLACE);
+        if (getWritableDatabase().insertWithOnConflict("transfer_jobs", null, v, SQLiteDatabase.CONFLICT_REPLACE) < 0)
+            throw new IllegalStateException("传输任务未保存");
     }
 
     @Override public int deleteWaitingByMediaId(long mediaId) {

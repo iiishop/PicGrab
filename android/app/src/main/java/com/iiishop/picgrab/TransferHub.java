@@ -56,8 +56,12 @@ final class TransferHub implements AutoCloseable {
 
     // Commit the outbox with the photo. Serialize delivery with job claims, never with network I/O.
     void commitLocation(Runnable commit) {
+        commitIfChanged(() -> { commit.run(); return true; });
+    }
+
+    void commitIfChanged(java.util.function.BooleanSupplier commit) {
         synchronized (engine) {
-            commit.run();
+            if (!commit.getAsBoolean()) return;
             try {
                 reconcile();
             } catch (RuntimeException pending) {
@@ -76,16 +80,23 @@ final class TransferHub implements AutoCloseable {
     void reconcile() {
         synchronized (engine) {
             engine.pendingLocations(true);
-            try (android.database.Cursor rows = photos.db().rawQuery(
-                    "SELECT p.media_id,t.name,p.display_name,p.stored_uri,p.uri FROM location_changes c " +
-                    "JOIN photos p ON p.media_id=c.media_id LEFT JOIN themes t ON t.id=p.assigned_directory_id", null)) {
-                while (rows.moveToNext()) {
-                    long id = rows.getLong(0);
-                    long now = System.currentTimeMillis();
-                    if (rows.isNull(1)) engine.updatePhoneLocation(id, null, rows.getString(3), now);
-                    else engine.enqueue(id, rows.getString(1), rows.getString(2), rows.getString(3), rows.getString(4), now);
-                    photos.db().delete("location_changes", "media_id=?", new String[]{Long.toString(id)});
+            // Do not delete under a live cursor: a large folder can span cursor
+            // windows, and removing earlier rows shifts the next window's offset.
+            while (true) {
+                long last = -1;
+                try (android.database.Cursor rows = photos.db().rawQuery(
+                        "SELECT p.media_id,t.name,p.display_name,p.stored_uri,p.uri FROM location_changes c " +
+                        "JOIN photos p ON p.media_id=c.media_id LEFT JOIN themes t ON t.id=p.assigned_directory_id " +
+                        "ORDER BY c.media_id LIMIT 128", null)) {
+                    while (rows.moveToNext()) {
+                        last = rows.getLong(0);
+                        long now = System.currentTimeMillis();
+                        if (rows.isNull(1)) engine.updatePhoneLocation(last, null, rows.getString(3), now);
+                        else engine.enqueue(last, rows.getString(1), rows.getString(2), rows.getString(3), rows.getString(4), now);
+                    }
                 }
+                if (last == -1) break;
+                photos.db().delete("location_changes", "media_id<=?", new String[]{Long.toString(last)});
             }
             engine.pendingLocations(false);
         }
