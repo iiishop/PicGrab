@@ -13,14 +13,24 @@ export type Directory = Entry & {
   subfolderId: number | null
 }
 type MediaId = { mediaId: number }
-export type Move = MediaId & {
+type EntryId = { entryId: number }
+export type Move = EntryId & MediaId & {
   fromDirectoryId: number | null
   toDirectoryId: number | null
   wasDeferred: boolean
   countedSort: boolean
 }
+export type DuplicateReceipt = EntryId & MediaId & {
+  sourceEntryId: number
+}
+export type DeleteTransferOutcome = 'none' | 'cancelled' | 'target_changed' | 'sending' | 'saved'
+export type DeleteReceipt = EntryId & MediaId & {
+  fromDirectoryId: number | null
+  wasDeferred: boolean
+  transferOutcome: DeleteTransferOutcome
+}
 export type SourcePhoto = Photo & MediaId & { displayName: string; addedAtMs: number }
-export type PicGrabPhoto = SourcePhoto & {
+export type PicGrabPhoto = SourcePhoto & EntryId & {
   assignedDirectoryId: number | null
   deferredAtMs: number | null
   discoveredAtMs: number
@@ -52,16 +62,20 @@ export interface PicGrabStore {
   listDirectories(): Promise<{ directories: Directory[] }>
   createDirectory(options: { parentId: number | null; name: string }): Promise<Directory>
   listDirectoryPhotos(options: { directoryId: number | null; includeDeferred?: boolean }): Promise<Photos>
-  sortPhoto(options: MediaId & { targetDirectoryId: number }): Promise<Move>
-  returnPhotoToParent(options: MediaId): Promise<Move>
-  deferPhoto(options: MediaId): Promise<void>
-  restoreDeferredPhoto(options: MediaId): Promise<void>
-  undoMove(options: MediaId & {
+  sortPhoto(options: EntryId & { targetDirectoryId: number }): Promise<Move>
+  returnPhotoToParent(options: EntryId): Promise<Move>
+  deferPhoto(options: EntryId): Promise<void>
+  restoreDeferredPhoto(options: EntryId): Promise<void>
+  undoMove(options: EntryId & {
     expectedDirectoryId: number | null
     restoreDirectoryId: number | null
     restoreDeferred?: boolean
     decrementDirectoryId?: number
   }): Promise<void>
+  duplicatePhotoToRoot(options: EntryId): Promise<DuplicateReceipt>
+  undoDuplicatePhoto(options: EntryId): Promise<void>
+  deletePhotoEntry(options: EntryId): Promise<DeleteReceipt>
+  undoDeletePhoto(options: EntryId & { transferOutcome: DeleteTransferOutcome }): Promise<void>
   diagnoseScan(): Promise<ScanDiagnostic>
   addListener(event: 'shaftSaved', listener: (photo: PicGrabPhoto) => void): Promise<PluginListenerHandle>
   addListener(event: 'inboxChanged' | 'watchFailed', listener: () => void): Promise<PluginListenerHandle>
@@ -82,48 +96,91 @@ export function directory(raw: string, siblings: Pick<Entry, 'name'>[]) {
   return name
 }
 
+type MockRow = PicGrabPhoto & { copiedAtMs: number | null; deletedAtMs: number | null }
+
 export function createMockPicGrabStore(sources: SourcePhoto[] = []) {
   let initial: number | null = null
   let end: number | null = null
+  let nextEntryId = 1
   const directories: Directory[] = []
-  const rows = new Map<number, PicGrabPhoto>()
+  const discovered = new Set<number>()
+  const rows = new Map<number, MockRow>()
   const unavailable = new Set<number>()
   const changes = new Set<() => void>()
   const listeners = new Set<(photo: PicGrabPhoto) => void>()
 
+  function allocateEntryId(preferred?: number) {
+    if (preferred != null && preferred > 0 && !rows.has(preferred)) {
+      nextEntryId = Math.max(nextEntryId, preferred + 1)
+      return preferred
+    }
+    while (rows.has(nextEntryId)) nextEntryId++
+    return nextEntryId++
+  }
+
+  function toPublic(row: MockRow): PicGrabPhoto {
+    const { copiedAtMs: _c, deletedAtMs: _d, ...photo } = row
+    return { ...photo }
+  }
+
   function scan(from: number, to: number) {
     const fresh: PicGrabPhoto[] = []
     for (const source of sources) {
-      if (source.addedAtMs < from || source.addedAtMs > to || rows.has(source.mediaId)) continue
-      const row = { ...source, discoveredAtMs: Date.now(), assignedSubfolderId: null, assignedDirectoryId: null, deferredAtMs: null, storedUri: null }
-      rows.set(source.mediaId, row)
-      fresh.push(row)
+      if (source.addedAtMs < from || source.addedAtMs > to || discovered.has(source.mediaId)) continue
+      discovered.add(source.mediaId)
+      const entryId = allocateEntryId(source.mediaId)
+      const row: MockRow = {
+        ...source,
+        entryId,
+        discoveredAtMs: Date.now(),
+        assignedSubfolderId: null,
+        assignedDirectoryId: null,
+        deferredAtMs: null,
+        storedUri: null,
+        copiedAtMs: null,
+        deletedAtMs: null,
+      }
+      rows.set(entryId, row)
+      fresh.push(toPublic(row))
     }
     return fresh
   }
 
-  function photos(filter: (row: PicGrabPhoto) => boolean) {
-    return { photos: [...rows.values()].filter(filter).map(row => ({ ...row }))
-      .sort((a, b) => b.addedAtMs - a.addedAtMs || b.mediaId - a.mediaId) }
-  }
-
-  function list(directoryId: number | null, includeDeferred = false) {
-    const visible = photos(row => row.assignedDirectoryId === directoryId &&
-      (!unavailable.has(row.mediaId) || !!row.storedUri)).photos
+  function photos(filter: (row: MockRow) => boolean) {
     return {
-      photos: includeDeferred ? visible : visible.filter(p => p.deferredAtMs === null),
-      deferredCount: visible.filter(p => p.deferredAtMs !== null).length,
+      photos: [...rows.values()]
+        .filter((row) => row.deletedAtMs === null && filter(row))
+        .sort((a, b) => (b.copiedAtMs ?? b.addedAtMs) - (a.copiedAtMs ?? a.addedAtMs) || b.entryId - a.entryId)
+        .map(toPublic),
     }
   }
 
-  function photo(id: number) {
-    const row = rows.get(id)
-    if (!row || (unavailable.has(id) && !row.storedUri)) throw new Error('图片不存在')
+  function list(directoryId: number | null, includeDeferred = false) {
+    const visible = photos(
+      (row) => row.assignedDirectoryId === directoryId && (!unavailable.has(row.mediaId) || !!row.storedUri),
+    ).photos
+    const deferredCount = [...rows.values()].filter(
+      (row) =>
+        row.deletedAtMs === null &&
+        row.assignedDirectoryId === null &&
+        row.deferredAtMs !== null &&
+        (!unavailable.has(row.mediaId) || !!row.storedUri),
+    ).length
+    return {
+      photos: includeDeferred ? visible : visible.filter((p) => p.deferredAtMs === null),
+      deferredCount,
+    }
+  }
+
+  function photo(entryId: number) {
+    const row = rows.get(entryId)
+    if (!row || row.deletedAtMs !== null || (unavailable.has(row.mediaId) && !row.storedUri))
+      throw new Error('图片不存在')
     return row
   }
 
   function find(id: number) {
-    const result = directories.find(d => d.id === id)
+    const result = directories.find((d) => d.id === id)
     if (!result) throw new Error('目录不存在')
     return result
   }
@@ -132,21 +189,38 @@ export function createMockPicGrabStore(sources: SourcePhoto[] = []) {
   function add(parent: Directory | undefined, name: string) {
     const id = ++lastId
     const item = {
-      id, name, createdAtMs: Date.now(), parentId: parent?.id ?? null, sortCount: 0, photoCount: 0,
-      subfolderId: parent ? id : null, relativePath: parent ? parent.relativePath + '/' + name : name,
+      id,
+      name,
+      createdAtMs: Date.now(),
+      parentId: parent?.id ?? null,
+      sortCount: 0,
+      photoCount: 0,
+      subfolderId: parent ? id : null,
+      relativePath: parent ? parent.relativePath + '/' + name : name,
     }
     directories.push(item)
     return item
   }
 
-  function queue() {
-    return (globalThis as {
-      __picgrabMockTransfer?: { enqueue(m: number, d: string, f: string): void; cancel(m: number): void }
-    }).__picgrabMockTransfer
+  function transferHook() {
+    return (
+      globalThis as {
+        __picgrabMockTransfer?: {
+          enqueue(e: number, m: number, d: string, f: string): void
+          cancel(e: number): void
+          deleteEntry(e: number): DeleteTransferOutcome
+          restoreEntry(e: number, m: number, d: string | null, f: string, o: DeleteTransferOutcome): void
+        }
+      }
+    ).__picgrabMockTransfer
   }
 
-  function move(row: PicGrabPhoto, toDirectoryId: number | null, countedSort: boolean) {
-    const { mediaId, assignedDirectoryId: fromDirectoryId } = row
+  function resolveId(opts: { entryId?: number; mediaId?: number }) {
+    return opts.entryId ?? opts.mediaId!
+  }
+
+  function move(row: MockRow, toDirectoryId: number | null, countedSort: boolean): Move {
+    const { entryId, mediaId, assignedDirectoryId: fromDirectoryId } = row
     const wasDeferred = row.deferredAtMs !== null
     const target = toDirectoryId === null ? undefined : find(toDirectoryId)
     if (fromDirectoryId !== null) find(fromDirectoryId).photoCount--
@@ -157,11 +231,11 @@ export function createMockPicGrabStore(sources: SourcePhoto[] = []) {
     row.assignedDirectoryId = toDirectoryId
     row.deferredAtMs = null
     row.assignedSubfolderId = target?.subfolderId ?? null
-    row.storedUri = target || unavailable.has(mediaId) ? row.uri : null
-    const hook = queue()
-    if (target) hook?.enqueue(mediaId, target.relativePath, row.displayName)
-    else hook?.cancel(mediaId)
-    return { mediaId, fromDirectoryId, toDirectoryId, wasDeferred, countedSort }
+    row.storedUri = target || unavailable.has(mediaId) ? (row.storedUri ?? row.uri) : null
+    const hook = transferHook()
+    if (target) hook?.enqueue(entryId, mediaId, target.relativePath, row.displayName)
+    else hook?.cancel(entryId)
+    return { entryId, mediaId, fromDirectoryId, toDirectoryId, wasDeferred, countedSort }
   }
 
   function boot() {
@@ -170,12 +244,19 @@ export function createMockPicGrabStore(sources: SourcePhoto[] = []) {
       scan(Math.max(initial, (end ?? initial) - 60000), now)
       end = now
     }
-    return { initialTimeMs: initial, lastScanEndMs: end, watching: initial !== null,
-      directories: structuredClone(directories), ...list(null) }
+    return {
+      initialTimeMs: initial,
+      lastScanEndMs: end,
+      watching: initial !== null,
+      directories: structuredClone(directories),
+      ...list(null),
+    }
   }
 
   const store: PicGrabStore = {
-    async bootstrap() { return boot() },
+    async bootstrap() {
+      return boot()
+    },
     async initialize({ initialTimeMs }) {
       if (initial !== null) throw new Error('已经初始化')
       initial = minute(initialTimeMs)
@@ -189,13 +270,17 @@ export function createMockPicGrabStore(sources: SourcePhoto[] = []) {
       initial = next
       return { scanned, addedCount }
     },
-    async listDirectories() { return { directories: structuredClone(directories) } },
+    async listDirectories() {
+      return { directories: structuredClone(directories) }
+    },
     async importDirectories({ paths }) {
-      const parsed = paths.map(path => path.split('/').map(part => {
-        if (directory(part, []) !== part) throw new Error('目录首尾不能有空格')
-        return part
-      }))
-      const index = new Map(directories.map(t => [t.relativePath.toLowerCase(), t]))
+      const parsed = paths.map((path) =>
+        path.split('/').map((part) => {
+          if (directory(part, []) !== part) throw new Error('目录首尾不能有空格')
+          return part
+        }),
+      )
+      const index = new Map(directories.map((t) => [t.relativePath.toLowerCase(), t]))
       const before = index.size
       for (const parts of parsed) {
         let parent: Directory | undefined
@@ -225,7 +310,13 @@ export function createMockPicGrabStore(sources: SourcePhoto[] = []) {
       if (other) {
         const old = tree(other)
         const count = (nodes: Directory[]) => nodes.reduce((n, d) => n + d.photoCount, 0)
-        const revision = JSON.stringify([sourceId, parentId, items, old, [...rows.values()].map(r => [r.mediaId, r.assignedDirectoryId])])
+        const revision = JSON.stringify([
+          sourceId,
+          parentId,
+          items,
+          old,
+          [...rows.values()].filter((r) => r.deletedAtMs === null).map((r) => [r.entryId, r.assignedDirectoryId]),
+        ])
         if (!action || revision !== token) return { conflict: {
           token: revision, source: source.relativePath, target: other.relativePath,
           photos: count(old), folders: old.length - 1, incoming: count(items), children: items.length - 1,
@@ -262,34 +353,39 @@ export function createMockPicGrabStore(sources: SourcePhoto[] = []) {
         if (!d || (!targets.has(row.assignedDirectoryId!) && !changed.has(d))) continue
         row.assignedDirectoryId = d.id
         row.assignedSubfolderId = d.subfolderId
-        queue()?.enqueue(row.mediaId, d.relativePath, row.displayName)
+        if (row.deletedAtMs === null) transferHook()?.enqueue(row.entryId, row.mediaId, d.relativePath, row.displayName)
       }
       result.path = targets.get(sourceId)!.relativePath
       return result
     },
     async createDirectory({ parentId, name }) {
       const parent = parentId === null ? undefined : find(parentId)
-      return { ...add(parent, directory(name, directories.filter(t => t.parentId === parentId))) }
+      return { ...add(parent, directory(name, directories.filter((t) => t.parentId === parentId))) }
     },
-    async listDirectoryPhotos({ directoryId, includeDeferred }) { return list(directoryId, includeDeferred) },
-    async sortPhoto({ mediaId, targetDirectoryId }) {
-      const row = photo(mediaId)
-      if (find(targetDirectoryId).parentId !== row.assignedDirectoryId) throw new Error('目录不匹配')
-      return move(row, targetDirectoryId, true)
+    async listDirectoryPhotos({ directoryId, includeDeferred }) {
+      return list(directoryId, includeDeferred)
     },
-    async returnPhotoToParent({ mediaId }) {
-      const row = photo(mediaId)
+    async sortPhoto(options) {
+      const row = photo(resolveId(options))
+      if (find(options.targetDirectoryId).parentId !== row.assignedDirectoryId) throw new Error('目录不匹配')
+      return move(row, options.targetDirectoryId, true)
+    },
+    async returnPhotoToParent(options) {
+      const row = photo(resolveId(options))
       if (row.assignedDirectoryId === null) throw new Error('已在根目录')
       return move(row, find(row.assignedDirectoryId).parentId, false)
     },
-    async deferPhoto({ mediaId }) {
-      const row = photo(mediaId)
+    async deferPhoto(options) {
+      const row = photo(resolveId(options))
       if (row.assignedDirectoryId !== null) throw new Error('图片已归档')
       row.deferredAtMs = Date.now()
     },
-    async restoreDeferredPhoto({ mediaId }) { photo(mediaId).deferredAtMs = null },
-    async undoMove({ mediaId, expectedDirectoryId, restoreDirectoryId, restoreDeferred, decrementDirectoryId }) {
-      const row = photo(mediaId)
+    async restoreDeferredPhoto(options) {
+      photo(resolveId(options)).deferredAtMs = null
+    },
+    async undoMove(options) {
+      const { expectedDirectoryId, restoreDirectoryId, restoreDeferred, decrementDirectoryId } = options
+      const row = photo(resolveId(options))
       if (row.assignedDirectoryId !== expectedDirectoryId) throw new Error('图片位置已变更')
       move(row, restoreDirectoryId, false)
       if (restoreDeferred) row.deferredAtMs = Date.now()
@@ -298,6 +394,47 @@ export function createMockPicGrabStore(sources: SourcePhoto[] = []) {
         target.sortCount = Math.max(0, target.sortCount - 1)
       }
     },
+    async duplicatePhotoToRoot({ entryId }) {
+      const source = photo(entryId)
+      const now = Date.now()
+      const createdId = allocateEntryId()
+      const copy: MockRow = {
+        ...source,
+        entryId: createdId,
+        discoveredAtMs: now,
+        assignedDirectoryId: null,
+        assignedSubfolderId: null,
+        deferredAtMs: null,
+        storedUri: unavailable.has(source.mediaId) ? (source.storedUri ?? source.uri) : null,
+        copiedAtMs: now,
+        deletedAtMs: null,
+      }
+      rows.set(createdId, copy)
+      return { entryId: createdId, sourceEntryId: source.entryId, mediaId: source.mediaId }
+    },
+    async undoDuplicatePhoto({ entryId }) {
+      const row = rows.get(entryId)
+      if (!row || row.deletedAtMs !== null || row.assignedDirectoryId !== null || row.copiedAtMs === null)
+        throw new Error('副本位置已变化')
+      rows.delete(entryId)
+    },
+    async deletePhotoEntry({ entryId }) {
+      const row = photo(entryId)
+      const fromDirectoryId = row.assignedDirectoryId
+      const wasDeferred = row.deferredAtMs !== null
+      row.deletedAtMs = Date.now()
+      if (fromDirectoryId !== null) find(fromDirectoryId).photoCount--
+      const transferOutcome = transferHook()?.deleteEntry(entryId) ?? 'none'
+      return { entryId, mediaId: row.mediaId, fromDirectoryId, wasDeferred, transferOutcome }
+    },
+    async undoDeletePhoto({ entryId, transferOutcome }) {
+      const row = rows.get(entryId)
+      if (!row || row.deletedAtMs === null) throw new Error('记录不存在或已恢复')
+      row.deletedAtMs = null
+      const dir = row.assignedDirectoryId === null ? null : find(row.assignedDirectoryId)
+      if (dir) dir.photoCount++
+      transferHook()?.restoreEntry(entryId, row.mediaId, dir?.relativePath ?? null, row.displayName, transferOutcome)
+    },
     async diagnoseScan() {
       const now = Date.now()
       const recentCutoff = now - 10 * 60 * 1000
@@ -305,6 +442,7 @@ export function createMockPicGrabStore(sources: SourcePhoto[] = []) {
         (a, b) => b.mediaId - a.mediaId,
       )
       const inWindow = sorted.filter((s) => initial !== null && s.addedAtMs >= initial && s.addedAtMs <= now)
+      const activeCount = [...rows.values()].filter((r) => r.deletedAtMs === null).length
       return {
         checkedAtMs: now,
         sdkInt: 35,
@@ -312,7 +450,7 @@ export function createMockPicGrabStore(sources: SourcePhoto[] = []) {
         hasPartialAccess: false,
         initialTimeMs: initial,
         lastScanEndMs: end,
-        ledgerCount: rows.size,
+        ledgerCount: activeCount,
         expectedPath: 'Pictures/ 及 ShaftImages',
         expectedOwner: '空 / Shaft / vivo.xspace',
         queryError: null,

@@ -4,19 +4,30 @@ import { transition } from './transition'
 import { Create, TimeForm, type Creation } from './Forms'
 import { rank } from './targets'
 import { Gallery, Preview, src, type Source, type Press } from './Gallery'
-import { picGrabStore as store, type FolderMove, type Conflict, type Directory, type Move, type PicGrabPhoto } from './native/picgrabPlugin'
+import {
+  picGrabStore as store,
+  type Conflict,
+  type DeleteReceipt,
+  type Directory,
+  type FolderMove,
+  type Move,
+  type PicGrabPhoto,
+} from './native/picgrabPlugin'
 import type { ComputerDraft } from './native/computer'
 import { Transfer } from './Transfer'
-import { Sorter, FolderIcon } from './Sorter'
+import { Sorter, FolderIcon, type SortChoice } from './Sorter'
 import { FolderConflict, useFolderDrag } from './FolderDrag'
-import { useLibrary, reason } from './useLibrary'
+import { useLibrary } from './useLibrary'
 
 type Receipt = {
   id: number
+  key: string
+  kind: 'move' | 'defer' | 'restore' | 'copy' | 'delete'
   photo: PicGrabPhoto
   move?: Move
+  createdEntryId?: number
+  deleteReceipt?: DeleteReceipt
   message: string
-  restored: boolean
   end: number
 }
 let sequence = 0
@@ -53,15 +64,20 @@ export default function App() {
         ask({ move, conflict: result.conflict })
         return
       }
-      // Only invalidate undo receipts whose parent-child relation disappeared.
+      // Only invalidate undo receipts whose parent-child relation or deleted folder disappeared.
       const directories = await refresh()
       if (!directories) return
-      record(items => items.filter(({ move }) => {
-        if (!move || (move.fromDirectoryId == null && move.toDirectoryId == null)) return true
-        const child = move.countedSort ? move.toDirectoryId : move.fromDirectoryId
-        const parent = move.countedSort ? move.fromDirectoryId : move.toDirectoryId
-        return directories.some(d => d.id === child && d.parentId === parent)
-      }))
+      record((items) =>
+        items.filter((item) => {
+          if (item.kind === 'delete' && item.deleteReceipt?.fromDirectoryId != null)
+            return directories.some((d) => d.id === item.deleteReceipt!.fromDirectoryId)
+          const { move } = item
+          if (!move || (move.fromDirectoryId == null && move.toDirectoryId == null)) return true
+          const child = move.countedSort ? move.toDirectoryId : move.fromDirectoryId
+          const parent = move.countedSort ? move.fromDirectoryId : move.toDirectoryId
+          return directories.some((d) => d.id === child && d.parentId === parent)
+        }),
+      )
       tell('已移至 ' + result.path + (result.backup ? ' · 原目录已存入 ' + result.backup : ''))
       if (result.pending) warn('图库副本路径待同步，重启后自动重试')
     }, warn)
@@ -100,7 +116,7 @@ export default function App() {
   }, [stopped])
   useLayoutEffect(() => {
     const target = press ?? (inbox ? source : undefined)
-    if (!target || !state || stopped || state.photos.some((p) => p.mediaId === target.photo.mediaId)) return
+    if (!target || !state || stopped || state.photos.some((p) => p.entryId === target.photo.entryId)) return
     preview(undefined)
     sort(undefined)
     tell('原图已不可用')
@@ -163,54 +179,98 @@ export default function App() {
       </main>
     )
   const blocked = busy || !!lib.error
-  function commit(folder: Directory | undefined, done: (ok: boolean) => void) {
+  function commit({ folder, action }: SortChoice, done: (ok: boolean) => void) {
     if (!press || blocked || document.hidden) return done(false)
     const { photo } = press
-    const { mediaId } = photo
+    const { entryId } = photo
     warn('')
     void run(async () => {
-      let move: Move | undefined
+      let item: Receipt
       try {
-        if (folder) move = await store.sortPhoto({ mediaId, targetDirectoryId: folder.id })
-        else if (current) move = await store.returnPhotoToParent({ mediaId })
-        else if (deferred) await store.restoreDeferredPhoto({ mediaId })
-        else await store.deferPhoto({ mediaId })
+        if (action === 'copy') {
+          const dup = await store.duplicatePhotoToRoot({ entryId })
+          done(true)
+          item = {
+            id: ++sequence,
+            key: 'copy:' + dup.entryId,
+            kind: 'copy',
+            photo,
+            createdEntryId: dup.entryId,
+            message: '已复制到根目录',
+            end: Date.now() + (reduced ? 3100 : 3500),
+          }
+        } else if (action === 'delete') {
+          const del = await store.deletePhotoEntry({ entryId })
+          lib.remove(photo)
+          done(true)
+          const message =
+            del.transferOutcome === 'saved'
+              ? '已从应用删除（电脑已存文件保留）'
+              : del.transferOutcome === 'sending'
+                ? '已从应用删除（传输中，若已写入将保留）'
+                : del.transferOutcome === 'cancelled' || del.transferOutcome === 'target_changed'
+                  ? '已从应用删除，已取消待传 · 保留相册原图'
+                  : '已从应用删除 · 保留相册原图'
+          item = {
+            id: ++sequence,
+            key: 'entry:' + entryId,
+            kind: 'delete',
+            photo,
+            deleteReceipt: del,
+            message,
+            end: Date.now() + (reduced ? 3100 : 3500),
+          }
+        } else {
+          let move: Move | undefined
+          if (folder) move = await store.sortPhoto({ entryId, targetDirectoryId: folder.id })
+          else if (current) move = await store.returnPhotoToParent({ entryId })
+          else if (deferred) await store.restoreDeferredPhoto({ entryId })
+          else await store.deferPhoto({ entryId })
+          lib.remove(photo)
+          done(true)
+          const parent = state?.directories.find((d) => d.id === move?.toDirectoryId)
+          const message = folder
+            ? '已归档到 ' + folder.relativePath
+            : current
+              ? '已退回 ' + (parent?.relativePath ?? '根目录')
+              : deferred
+                ? '已恢复到根目录'
+                : '已暂缓分拣'
+          item = {
+            id: ++sequence,
+            key: 'entry:' + entryId,
+            kind: move ? 'move' : deferred ? 'restore' : 'defer',
+            photo,
+            move,
+            message,
+            end: Date.now() + (reduced ? 3100 : 3500),
+          }
+        }
       } catch (e) {
         done(false)
         await refresh()
         throw e
       }
-      lib.remove(photo)
-      done(true)
-      const parent = state?.directories.find((d) => d.id === move?.toDirectoryId)
-      const message = folder
-        ? '已归档到 ' + folder.relativePath
-        : current
-          ? '已退回 ' + (parent?.relativePath ?? '根目录')
-          : deferred
-            ? '已恢复到根目录'
-            : '已暂缓分拣'
-      const item = {
-        photo,
-        move,
-        message,
-        restored: deferred,
-        id: ++sequence,
-        end: Date.now() + (reduced ? 3100 : 3500),
-      }
-      record((list) => [item, ...list.filter((r) => r.photo.mediaId !== mediaId)])
+      record((list) => [item, ...list.filter((r) => r.key !== item.key)])
       await refresh()
     }, warn)
   }
   function undo(item: Receipt) {
     if (Date.now() >= item.end || busy) return
     void run(async () => {
-      const { mediaId } = item.photo
-      const { move } = item
+      const { entryId } = item.photo
       try {
-        if (move)
+        if (item.kind === 'copy') {
+          await store.undoDuplicatePhoto({ entryId: item.createdEntryId! })
+        } else if (item.kind === 'delete') {
+          await store.undoDeletePhoto({
+            entryId,
+            transferOutcome: item.deleteReceipt!.transferOutcome,
+          })
+        } else if (item.kind === 'move' && item.move) {
+          const { move } = item
           await store.undoMove({
-            mediaId,
+            entryId,
             expectedDirectoryId: move.toDirectoryId,
             restoreDirectoryId: move.fromDirectoryId,
             restoreDeferred: move.wasDeferred,
@@ -218,8 +278,11 @@ export default function App() {
               ? { decrementDirectoryId: move.toDirectoryId }
               : {}),
           })
-        else if (item.restored) await store.deferPhoto({ mediaId })
-        else await store.restoreDeferredPhoto({ mediaId })
+        } else if (item.kind === 'restore') {
+          await store.deferPhoto({ entryId })
+        } else {
+          await store.restoreDeferredPhoto({ entryId })
+        }
         record((list) => list.filter((r) => r.id !== item.id))
       } finally {
         await refresh()
@@ -297,14 +360,15 @@ export default function App() {
               <span key={state.photos.length}>{state.photos.length} 张</span>
             </h2>
             <p className="tip">
-              长按图片拖入目录，下拖{current ? '退回上一级' : deferred ? '恢复到根目录' : '暂不分拣'}
+              长按图片拖入目录，上拖可复制或移除，下拖
+              {current ? '退回上一级' : deferred ? '恢复到根目录' : '暂不分拣'}
             </p>
             {state.photos.length ? (
               <Gallery
                 key={deferred ? 'deferred' : (directoryId ?? 0)}
                 photos={state.photos}
                 preview={preview}
-                hiddenId={press?.photo.mediaId}
+                hiddenId={press?.photo.entryId}
                 press={!blocked ? sort : undefined}
               />
             ) : (
@@ -391,7 +455,7 @@ export default function App() {
             传输
           </button>
         </nav>
-        {!modal && records.length > 0 && (
+        {!modal && inbox && records.length > 0 && (
           <aside>
             {(all ? records : records.slice(0, 1)).map((r, i) => (
               <div key={r.id}>

@@ -41,15 +41,15 @@ type Props = {
 export function Gallery({ photos, preview, press, origin, hiddenId }: Props) {
   const reduced = useReducedMotion()
   const [columns] = useState(() => new Map<number, number>())
-  const [first] = useState(() => new Set(photos.slice(0, 4).map((p) => p.mediaId)))
+  const [first] = useState(() => new Set(photos.slice(0, 4).map((p) => p.entryId)))
 
   const cancel = useRef(() => {})
   const tapping = useRef(false)
   const pinned = new Map<Photo, number>()
-  for (const p of photos) if (columns.has(p.mediaId)) pinned.set(p, columns.get(p.mediaId)!)
+  for (const p of photos) if (columns.has(p.entryId)) pinned.set(p, columns.get(p.entryId)!)
   const items = distribute(photos, pinned)
   useLayoutEffect(() => {
-    items.forEach((col, i) => col.forEach(({ photo }) => columns.set(photo.mediaId, i)))
+    items.forEach((col, i) => col.forEach(({ photo }) => columns.set(photo.entryId, i)))
     first.clear()
   }, [photos])
   useLayoutEffect(() => () => cancel.current(), [])
@@ -116,10 +116,10 @@ export function Gallery({ photos, preview, press, origin, hiddenId }: Props) {
       {items.map((col, index) => (
         <div key={index}>
           {col.map(({ photo, ratio, number }) => {
-            const intro = !reduced && first.has(photo.mediaId)
+            const intro = !reduced && first.has(photo.entryId)
             return (
               <motion.figure
-                key={photo.mediaId}
+                key={photo.entryId}
                 layout={reduced ? false : 'position'}
                 layoutDependency={photos}
                 initial={
@@ -135,7 +135,7 @@ export function Gallery({ photos, preview, press, origin, hiddenId }: Props) {
                   delay: intro ? (number - 1) * 0.04 : 0,
                   layout: transition(reduced),
                 }}
-                className={hiddenId === photo.mediaId ? 'placeholder' : undefined}
+                className={hiddenId === photo.entryId ? 'placeholder' : undefined}
               >
                 <button
                   className="photo"

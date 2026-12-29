@@ -16,9 +16,11 @@ import java.util.UUID;
 final class TransferEngine {
     static final class Job {
         final String jobId;
+        final long entryId;
         final long mediaId;
         final String relativeDir;
         final String phoneRelativeDir;
+        final boolean entryDeleted;
         final String fileName;
         final String storedUri;
         final String sourceUri;
@@ -33,14 +35,17 @@ final class TransferEngine {
         final String lastError;
         final String lastErrorCode;
 
-        Job(String jobId, long mediaId, String relativeDir, String fileName,
+        Job(String jobId, long entryId, long mediaId, String relativeDir, String fileName,
                 String storedUri, String sourceUri, String sha256, long sizeBytes,
                 String state, long eligibleAtMs, long createdAtMs, long updatedAtMs,
-                int attempts, String remotePath, String lastError, String lastErrorCode, String phoneRelativeDir) {
-            this.phoneRelativeDir = phoneRelativeDir;
+                int attempts, String remotePath, String lastError, String lastErrorCode,
+                String phoneRelativeDir, boolean entryDeleted) {
             this.jobId = jobId;
+            this.entryId = entryId;
             this.mediaId = mediaId;
             this.relativeDir = relativeDir;
+            this.phoneRelativeDir = phoneRelativeDir;
+            this.entryDeleted = entryDeleted;
             this.fileName = fileName;
             this.storedUri = storedUri;
             this.sourceUri = sourceUri;
@@ -92,9 +97,9 @@ final class TransferEngine {
     }
 
     interface Store {
-        Job findByMediaId(long mediaId);
+        Job findByEntryId(long entryId);
         void upsertJob(Job job);
-        int deleteWaitingByMediaId(long mediaId);
+        int deleteWaitingByEntryId(long entryId);
         void reconcileLocations();
         int recoverSending(long nowMs);
         List<Job> listEligibleWaiting(long nowMs);
@@ -133,47 +138,92 @@ final class TransferEngine {
         this.undoHoldMs = Math.max(0L, undoHoldMs);
     }
 
-    synchronized Job enqueue(long mediaId, String relativeDir, String fileName,
+    synchronized Job enqueue(long entryId, long mediaId, String relativeDir, String fileName,
             String storedUri, String sourceUri, long nowMs) {
         String normalizedDir = TransferLedger.normalizeRelativeDir(relativeDir);
         String normalizedName = TransferLedger.normalizeFileName(fileName, mediaId);
         if (sourceUri == null || sourceUri.trim().isEmpty()) {
             throw new IllegalArgumentException("缺少本地图片来源");
         }
-        Job existing = store.findByMediaId(mediaId);
-        if (existing != null) return updatePhoneLocation(mediaId, normalizedDir, storedUri, nowMs);
-        Job job = new Job(UUID.randomUUID().toString(), mediaId, normalizedDir, normalizedName,
+        Job existing = store.findByEntryId(entryId);
+        if (existing != null) return updatePhoneLocation(entryId, normalizedDir, storedUri, nowMs);
+        Job job = new Job(UUID.randomUUID().toString(), entryId, mediaId, normalizedDir, normalizedName,
                 storedUri, sourceUri, null, 0, TransferLedger.STATE_WAITING, nowMs + undoHoldMs,
-                nowMs, nowMs, 0, null, null, null, normalizedDir);
+                nowMs, nowMs, 0, null, null, null, normalizedDir, false);
         store.upsertJob(job);
         return job;
     }
 
-    synchronized Job updatePhoneLocation(long mediaId, String dir, String uri, long nowMs) {
-        Job j = store.findByMediaId(mediaId);
+    synchronized Job enqueue(long entryId, String relativeDir, String fileName,
+            String storedUri, String sourceUri, long nowMs) {
+        return enqueue(entryId, entryId, relativeDir, fileName, storedUri, sourceUri, nowMs);
+    }
+
+    synchronized Job updatePhoneLocation(long entryId, String dir, String uri, long nowMs) {
+        Job j = store.findByEntryId(entryId);
         if (j == null) return null;
         String phone = dir == null || dir.isEmpty() ? "" : TransferLedger.normalizeRelativeDir(dir);
         boolean saved = TransferLedger.STATE_SAVED.equals(j.state);
         boolean sending = TransferLedger.STATE_SENDING.equals(j.state);
         boolean paused = "TARGET_CHANGED".equals(j.lastErrorCode);
         if (!saved && !sending && phone.isEmpty()) {
-            store.deleteWaitingByMediaId(mediaId);
+            store.deleteWaitingByEntryId(entryId);
             return null;
         }
         // A receipt and an active stream both describe the original destination.
         Job next = saved || sending
-                ? new Job(j.jobId, mediaId, j.relativeDir, j.fileName, saved ? j.storedUri : uri,
+                ? new Job(j.jobId, entryId, j.mediaId, j.relativeDir, j.fileName, saved ? j.storedUri : uri,
                     j.sourceUri, j.sha256, j.sizeBytes, j.state, saved ? j.eligibleAtMs : nowMs + undoHoldMs,
-                    j.createdAtMs, nowMs, j.attempts, j.remotePath, j.lastError, j.lastErrorCode, phone)
-                : new Job(j.jobId, mediaId, phone, j.fileName, uri, j.sourceUri, null, 0,
+                    j.createdAtMs, nowMs, j.attempts, j.remotePath, j.lastError, j.lastErrorCode, phone, false)
+                : new Job(j.jobId, entryId, j.mediaId, phone, j.fileName, uri, j.sourceUri, null, 0,
                     paused ? j.state : TransferLedger.STATE_WAITING, nowMs + undoHoldMs, j.createdAtMs,
-                    nowMs, j.attempts, null, paused ? j.lastError : null, paused ? j.lastErrorCode : null, phone);
+                    nowMs, j.attempts, null, paused ? j.lastError : null, paused ? j.lastErrorCode : null, phone, false);
         store.upsertJob(next);
         return next;
     }
 
-    synchronized boolean cancelForUndo(long mediaId) {
-        return store.deleteWaitingByMediaId(mediaId) > 0;
+    synchronized String markDeleted(long entryId, long nowMs) {
+        Job j = store.findByEntryId(entryId);
+        if (j == null) return "none";
+        if (TransferLedger.STATE_SAVED.equals(j.state) || TransferLedger.STATE_SENDING.equals(j.state)) {
+            Job next = new Job(j.jobId, entryId, j.mediaId, j.relativeDir, j.fileName, j.storedUri,
+                    j.sourceUri, j.sha256, j.sizeBytes, j.state, j.eligibleAtMs, j.createdAtMs, nowMs,
+                    j.attempts, j.remotePath, j.lastError, j.lastErrorCode, "", true);
+            store.upsertJob(next);
+            return TransferLedger.STATE_SAVED.equals(j.state) ? "saved" : "sending";
+        }
+        boolean targetChanged = "TARGET_CHANGED".equals(j.lastErrorCode);
+        store.deleteWaitingByEntryId(entryId);
+        return targetChanged ? "target_changed" : "cancelled";
+    }
+
+    synchronized Job restoreDeleted(long entryId, long mediaId, String dir, String fileName,
+            String storedUri, String sourceUri, boolean targetChanged, long nowMs) {
+        String phone = dir == null || dir.isEmpty() ? "" : TransferLedger.normalizeRelativeDir(dir);
+        Job existing = store.findByEntryId(entryId);
+        if (existing != null) {
+            Job next = new Job(existing.jobId, entryId, existing.mediaId, existing.relativeDir, existing.fileName,
+                    existing.storedUri, existing.sourceUri, existing.sha256, existing.sizeBytes, existing.state,
+                    existing.eligibleAtMs, existing.createdAtMs, nowMs, existing.attempts, existing.remotePath,
+                    existing.lastError, existing.lastErrorCode, phone, false);
+            store.upsertJob(next);
+            return next;
+        }
+        if (phone.isEmpty()) return null;
+        String normalizedName = TransferLedger.normalizeFileName(fileName, mediaId);
+        Job job = targetChanged
+                ? new Job(UUID.randomUUID().toString(), entryId, mediaId, phone, normalizedName,
+                    storedUri, sourceUri, null, 0, TransferLedger.STATE_FAILED, nowMs + undoHoldMs,
+                    nowMs, nowMs, 0, null, "电脑目标已更换，请确认后手动重试", "TARGET_CHANGED", phone, false)
+                : new Job(UUID.randomUUID().toString(), entryId, mediaId, phone, normalizedName,
+                    storedUri, sourceUri, null, 0, TransferLedger.STATE_WAITING, nowMs + undoHoldMs,
+                    nowMs, nowMs, 0, null, null, null, phone, false);
+        store.upsertJob(job);
+        return job;
+    }
+
+    synchronized boolean cancelForUndo(long entryId) {
+        return store.deleteWaitingByEntryId(entryId) > 0;
     }
 
     synchronized int recoverOnBoot(long nowMs) {
@@ -219,8 +269,9 @@ final class TransferEngine {
 
     private boolean current(Job job, long nowMs) {
         if (pendingLocations) return false;
-        Job live = store.findByMediaId(job.mediaId);
-        return live != null && live.jobId.equals(job.jobId) && TransferLedger.STATE_WAITING.equals(live.state)
+        Job live = store.findByEntryId(job.entryId);
+        return live != null && !live.entryDeleted && live.jobId.equals(job.jobId)
+                && TransferLedger.STATE_WAITING.equals(live.state)
                 && live.eligibleAtMs <= nowMs && live.relativeDir.equals(job.relativeDir)
                 && java.util.Objects.equals(live.storedUri, job.storedUri);
     }

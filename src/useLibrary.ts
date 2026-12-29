@@ -132,8 +132,8 @@ export function useLibrary(hold: boolean, reading: boolean) {
       ([{ photos, deferredCount }, { directories }]) => {
         if (!current()) return
         dirty.current = null
-        const shown = new Set(state.photos.map((p) => p.mediaId))
-        const visible = defer ? photos.filter((p) => shown.has(p.mediaId)) : photos
+        const shown = new Set(state.photos.map((p) => p.entryId))
+        const visible = defer ? photos.filter((p) => shown.has(p.entryId)) : photos
         announce(photos.length - visible.length)
         set((old) => old && { ...old, directories, deferredCount, photos: visible })
       },
@@ -149,7 +149,7 @@ export function useLibrary(hold: boolean, reading: boolean) {
     }
   }, [events, ready, hold, busy, stopped, reading, incoming])
   function remove(photo: PicGrabPhoto) {
-    set((old) => old && { ...old, photos: old.photos.filter((p) => p.mediaId !== photo.mediaId) })
+    set((old) => old && { ...old, photos: old.photos.filter((p) => p.entryId !== photo.entryId) })
   }
   function update(initialTimeMs: number) {
     set((old) => old && { ...old, initialTimeMs })

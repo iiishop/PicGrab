@@ -4,9 +4,23 @@ import { createPortal } from 'react-dom'
 import { useReducedMotion } from 'motion/react'
 import { center, src, type Press } from './Gallery'
 import { dock } from './dock'
-import { dockWidth, arc, distance, dropTransform, ring, tracker, type Point, type Target } from './targets'
+import {
+  dockWidth,
+  arc,
+  distance,
+  dropTransform,
+  ring,
+  topTracker,
+  topZones,
+  tracker,
+  type Point,
+  type Target,
+  type TopAction,
+  type TopZone,
+} from './targets'
 import type { Directory } from './native/picgrabPlugin'
 
+export type SortChoice = { folder?: Directory; action?: TopAction }
 type Props = {
   press: Press
   path: string
@@ -14,7 +28,7 @@ type Props = {
   folders: Directory[]
   close: () => void
   create: () => void
-  commit: (folder: Directory | undefined, done: (success: boolean) => void) => void
+  commit: (choice: SortChoice, done: (success: boolean) => void) => void
   covered: boolean
 }
 const shift = (a: Point, b: Point) => `translate(${b.x - a.x}px,${b.y - a.y}px)`
@@ -33,6 +47,44 @@ export function FolderIcon() {
     >
       <path d="M2 6Q2 3 5 3H9L12 6H19Q22 6 22 9V16Q22 19 19 19H5Q2 19 2 16Z" />
       <path d="M2 9H22" />
+    </svg>
+  )
+}
+function CopyIcon() {
+  return (
+    <svg
+      width="18"
+      height="18"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+    >
+      <rect x="9" y="9" width="11" height="11" rx="2.5" />
+      <path d="M6 15H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v1" />
+    </svg>
+  )
+}
+function TrashIcon() {
+  return (
+    <svg
+      width="18"
+      height="18"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+    >
+      <path d="M3 6h18" />
+      <path d="M8 6V4a1.5 1.5 0 0 1 1.5-1.5h5A1.5 1.5 0 0 1 16 4v2" />
+      <path d="M6 6l1 13.5A2 2 0 0 0 9 21.5h6a2 2 0 0 0 2-2L18 6" />
+      <path d="M10 11v6M14 11v6" />
     </svg>
   )
 }
@@ -96,6 +148,7 @@ function depart(image: HTMLElement, goal: HTMLElement, archive: boolean, reduced
   const drop = copy(goal, d),
     pic = copy(image, s)
   const row = goal.classList.contains('dock-item')
+  const zone = goal.classList.contains('top-zone')
   if (row) {
     const rect = goal.getBoundingClientRect()
     Object.assign(drop.style, {
@@ -107,6 +160,16 @@ function depart(image: HTMLElement, goal: HTMLElement, archive: boolean, reduced
       width: dockWidth + 'px',
       height: '44px',
       scale: String(rect.width / dockWidth),
+    })
+  } else if (zone) {
+    const rect = goal.getBoundingClientRect()
+    Object.assign(drop.style, {
+      left: rect.left + 'px',
+      top: rect.top + 'px',
+      margin: '0',
+      width: rect.width + 'px',
+      height: rect.height + 'px',
+      opacity: '1',
     })
   }
   const duration = reduced ? 100 : 500
@@ -160,10 +223,18 @@ function depart(image: HTMLElement, goal: HTMLElement, archive: boolean, reduced
 }
 
 export function Sorter({ press, path, bottom, folders, close, create, commit, covered }: Props) {
-  const label = (t: Target) => t.folder?.name ?? (t.more ? '…' : bottom)
+  const label = (t: Target) =>
+    t.action === 'copy'
+      ? '复制到根目录'
+      : t.action === 'delete'
+        ? '从应用删除'
+        : (t.folder?.name ?? (t.more ? '…' : bottom))
   const reduced = !!useReducedMotion()
   const { photo, node, start, id } = press
+  const fromLongPress = id >= 0
   const [layout, setLayout] = useState<ReturnType<typeof ring>>()
+  const [zones, setZones] = useState<TopZone[]>([])
+  const [dockEngaged, setDockEngaged] = useState(false)
   const [mode, show] = useState<'drag' | 'tap' | 'list' | 'more'>(id < 0 ? 'list' : 'drag')
   const [hover, highlight] = useState<Target>()
   const [writing, write] = useState(false),
@@ -181,13 +252,9 @@ export function Sorter({ press, path, bottom, folders, close, create, commit, co
   }, [folders, covered])
   useLayoutEffect(() => {
     const bounds = root.current!.getBoundingClientRect()
-    setLayout(
-      ring(
-        { x: start.x - bounds.left, y: start.y - bounds.top },
-        { left: 0, top: 0, right: bounds.width, bottom: bounds.height },
-        snapshot,
-      ),
-    )
+    const box = { left: 0, top: 0, right: bounds.width, bottom: bounds.height }
+    setLayout(ring({ x: start.x - bounds.left, y: start.y - bounds.top }, box, snapshot))
+    setZones(topZones(box))
   }, [snapshot])
   function cancel(immediate = false) {
     if (locked.current) return
@@ -234,11 +301,12 @@ export function Sorter({ press, path, bottom, folders, close, create, commit, co
     }
     write(true)
     const timer = window.setTimeout(() => wait(true), 200)
-    commit(t.folder, (success) => {
+    commit({ folder: t.folder, action: t.action }, (success) => {
       clearTimeout(timer)
       if (success) {
         if (pic.current && goal.isConnected && !document.hidden) {
-          if (mode === 'drag' && t.folder && !reduced && glow) {
+          const fly = !!t.folder || t.action === 'copy'
+          if (mode === 'drag' && fly && !reduced && glow) {
             gather(glow)
             const rect = glow.getBoundingClientRect()
             const from = { x: rect.x + rect.width / 2, y: rect.y + 55 }
@@ -254,7 +322,7 @@ export function Sorter({ press, path, bottom, folders, close, create, commit, co
               100,
             )
           }
-          depart(pic.current, goal, !!t.folder, reduced)
+          depart(pic.current, goal, fly, reduced)
         }
         close()
       } else {
@@ -292,9 +360,10 @@ export function Sorter({ press, path, bottom, folders, close, create, commit, co
     const bounds = root.current!.getBoundingClientRect()
     const origin = { x: start.x - bounds.left, y: start.y - bounds.top }
     const track = tracker(origin, layout.targets)
+    const trackTop = fromLongPress && zones.length ? topTracker(origin, zones) : undefined
     const menu =
       active.current && snapshot.length > 6
-        ? dock(root.current!, origin, layout.targets, rows, reduced, highlight)
+        ? dock(root.current!, origin, layout.targets, rows, reduced, highlight, setDockEngaged)
         : undefined
     const spokes = root.current!.querySelectorAll<HTMLElement>('.spoke')
     function move(e: PointerEvent) {
@@ -302,7 +371,10 @@ export function Sorter({ press, path, bottom, folders, close, create, commit, co
       const p = { x: e.clientX - bounds.left, y: e.clientY - bounds.top }
       const result = track(p)
       const { moved } = result
-      const selected = menu && moved ? menu.move(p, result.selected) : result.selected
+      const dockSelected = menu && moved ? menu.move(p, result.selected) : undefined
+      const inDock = !!(menu && menu.engaged())
+      const topSelected = !inDock && moved && trackTop ? trackTop(p) : undefined
+      const selected = inDock ? dockSelected : (topSelected ?? result.selected)
       highlight(selected)
       if (moved && !reduced && pic.current) {
         if (!menu)
@@ -320,12 +392,19 @@ export function Sorter({ press, path, bottom, folders, close, create, commit, co
       if (!result) return
       active.current = false
       menu?.stop()
+      setDockEngaged(false)
       if (!result.moved) {
         show('tap')
         return
       }
       if (!result.selected) {
         cancel()
+        return
+      }
+      if (result.selected.action) {
+        const goal = root.current!.querySelector<HTMLElement>('.top-zone.' + result.selected.action)
+        if (goal) choose(result.selected, goal)
+        else cancel()
         return
       }
       const index = layout!.targets.indexOf(result.selected)
@@ -373,12 +452,17 @@ export function Sorter({ press, path, bottom, folders, close, create, commit, co
       window.removeEventListener('picgrab-back', back)
       window.removeEventListener('keydown', back)
     }
-  }, [layout, covered, list, reduced])
+  }, [layout, zones, covered, list, reduced, fromLongPress])
   const selection = mode === 'drag' ? hover : undefined
+  const showDragTopZones = fromLongPress && mode === 'drag' && !writing
   const prompt = slow
-    ? hover?.folder
-      ? '正在归档…'
-      : '正在处理…'
+    ? hover?.action === 'copy'
+      ? '正在复制…'
+      : hover?.action === 'delete'
+        ? '正在删除…'
+        : hover?.folder
+          ? '正在归档…'
+          : '正在处理…'
     : hover
       ? ''
       : mode === 'drag'
@@ -396,7 +480,13 @@ export function Sorter({ press, path, bottom, folders, close, create, commit, co
       >
         {layout && !list && (
           <>
-            <div className="selection-light" data-active={!!selection} aria-live="polite" aria-atomic="true">
+            <div
+              className="selection-light"
+              data-active={!!selection}
+              data-tone={selection?.action === 'delete' ? 'danger' : undefined}
+              aria-live="polite"
+              aria-atomic="true"
+            >
               <div
                 className="glow"
                 style={{
@@ -406,21 +496,75 @@ export function Sorter({ press, path, bottom, folders, close, create, commit, co
               />
               {selection && (
                 <div className="destination">
-                  <span>{path}</span>
+                  <span>{selection.action === 'delete' ? '从应用删除' : path}</span>
                   <strong>
-                    {selection.folder?.name ?? (bottom === '不属于' ? '退回上一级' : bottom + ' · 原图保留')}
+                    {selection.action === 'copy'
+                      ? '复制到根目录 · 原位保留'
+                      : selection.action === 'delete'
+                        ? '只移除这一份，保留相册原图'
+                        : (selection.folder?.name ??
+                          (bottom === '不属于' ? '退回上一级' : bottom + ' · 原图保留'))}
                   </strong>
                 </div>
               )}
             </div>
-            <header>
-              <strong aria-live="polite">{prompt}</strong>
-              {!writing && (
-                <button onClick={() => (folders.length ? show('list') : create())}>
-                  {folders.length ? '列表' : '新建文件夹'}
-                </button>
-              )}
-            </header>
+            {showDragTopZones ? (
+              <header
+                className={'top-zones-header' + (dockEngaged ? ' dock-hidden' : '')}
+                aria-label="临时投放区"
+              >
+                {zones.map((z) => {
+                  const on = hover?.action === z.action
+                  return (
+                    <div
+                      key={z.action}
+                      role="button"
+                      aria-label={label(z)}
+                      data-action={z.action}
+                      className={'top-zone ' + z.action + (on ? ' hit' : '')}
+                    >
+                      <span className="top-zone-title">
+                        {z.action === 'copy' ? <CopyIcon /> : <TrashIcon />}
+                        <b>{label(z)}</b>
+                      </span>
+                      {on && (
+                        <small>
+                          {z.action === 'copy' ? '原位保留，不改相册' : '只移除这一份，保留相册原图'}
+                        </small>
+                      )}
+                    </div>
+                  )
+                })}
+              </header>
+            ) : (
+              <header>
+                <strong aria-live="polite">{prompt}</strong>
+                {!writing && (
+                  <button onClick={() => (folders.length ? show('list') : create())}>
+                    {folders.length ? '列表' : '新建文件夹'}
+                  </button>
+                )}
+              </header>
+            )}
+            {fromLongPress && mode === 'tap' && !writing && zones.length > 0 && (
+              <div className="top-zones-tap" aria-label="临时投放区">
+                {zones.map((z) => (
+                  <button
+                    key={z.action}
+                    type="button"
+                    data-action={z.action}
+                    aria-label={label(z)}
+                    className={'top-zone ' + z.action}
+                    onClick={(e) => choose(z, e.currentTarget)}
+                  >
+                    <span className="top-zone-title">
+                      {z.action === 'copy' ? <CopyIcon /> : <TrashIcon />}
+                      <b>{label(z)}</b>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
             {snapshot.length > 6 && mode === 'drag' && (
               <>
                 <div className="dock-shade" />

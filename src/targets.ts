@@ -1,7 +1,9 @@
 import type { Directory } from './native/picgrabPlugin'
 
 export type Point = { x: number; y: number }
-export type Target = Point & { angle: number; folder?: Directory; more?: boolean }
+export type TopAction = 'copy' | 'delete'
+export type Target = Point & { angle: number; folder?: Directory; more?: boolean; action?: TopAction }
+export type TopZone = Target & { action: TopAction; left: number; top: number; right: number; bottom: number }
 export const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y)
 export function rank(items: Directory[]) {
   return [...items].sort((a, b) => b.sortCount - a.sortCount || a.createdAtMs - b.createdAtMs || a.id - b.id)
@@ -99,6 +101,70 @@ export function dockHit(g: ReturnType<typeof dockGeometry>, p: Point, offset: nu
   const y = p.y - g.top + offset
   if (previous >= 0 && Math.abs(y - (previous + 0.5) * pitch) < pitch / 2 + 3) return previous
   return Math.floor(y / pitch)
+}
+
+export function topZones(bounds: Pick<DOMRect, 'left' | 'right' | 'top' | 'bottom'>): TopZone[] {
+  const pad = 12
+  const halfGap = 8
+  const mid = (bounds.left + bounds.right) / 2
+  const top = bounds.top + 6
+  const bottom = bounds.top + 66
+  return [
+    {
+      action: 'copy',
+      angle: -1,
+      left: bounds.left + pad,
+      top,
+      right: mid - halfGap,
+      bottom,
+      x: (bounds.left + pad + mid - halfGap) / 2,
+      y: (top + bottom) / 2,
+    },
+    {
+      action: 'delete',
+      angle: 1,
+      left: mid + halfGap,
+      top,
+      right: bounds.right - pad,
+      bottom,
+      x: (mid + halfGap + bounds.right - pad) / 2,
+      y: (top + bottom) / 2,
+    },
+  ]
+}
+
+// Strict interior entry with hysteresis, neutral middle gap, and start-inside guard so pressing near
+// the top edge or brushing past while aiming at upper drops cannot trigger copy or delete.
+export function topTracker(start: Point, zones: TopZone[]) {
+  const near = (z: TopZone, p: Point, margin: number) =>
+    p.y <= z.bottom + margin &&
+    (z.action === 'copy' ? p.x <= z.right + margin : p.x >= z.left - margin)
+  let blocked: TopZone | undefined = zones.find((z) => near(z, start, 12))
+  let selected: TopZone | undefined
+  let moved = false
+  return (point: Point): TopZone | undefined => {
+    const travel = distance(start, point)
+    moved ||= travel >= 20
+    if (blocked && !near(blocked, point, 12)) blocked = undefined
+    if (!moved) {
+      selected = undefined
+      return undefined
+    }
+    let next: TopZone | undefined
+    for (const z of zones) {
+      if (z === blocked) continue
+      const inside =
+        z === selected
+          ? point.y <= z.bottom + 4 && (z.action === 'copy' ? point.x <= z.right + 2 : point.x >= z.left - 2)
+          : point.y <= z.bottom - 4 && (z.action === 'copy' ? point.x <= z.right - 2 : point.x >= z.left + 2)
+      if (inside) {
+        next = z
+        break
+      }
+    }
+    selected = next
+    return selected
+  }
 }
 
 export function spring(position: number, speed: number, open: boolean, dt: number) {

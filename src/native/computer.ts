@@ -90,12 +90,23 @@ export function normalizeShareRoot(value: string) {
   return value.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
 }
 
+type DeleteTransferOutcome = 'none' | 'cancelled' | 'target_changed' | 'sending' | 'saved'
+
 type MockControl = {
   offline: boolean
   denyWrite: boolean
   remotePaths: string[]
-  enqueue(mediaId: number, relativeDir: string, fileName: string): void
-  cancel(mediaId: number): void
+  enqueue(entryId: number, mediaId: number, relativeDir: string, fileName: string): void
+  cancel(entryId: number): void
+  deleteEntry(entryId: number): DeleteTransferOutcome
+  restoreEntry(
+    entryId: number,
+    mediaId: number,
+    relativeDir: string | null,
+    fileName: string,
+    outcome: DeleteTransferOutcome,
+  ): void
+  markSending(entryId: number): void
   reset(): void
 }
 
@@ -114,18 +125,21 @@ function createMockComputer(): Computer & { __mock: MockControl } {
     offline: false,
     denyWrite: false,
     remotePaths: ['收藏/角色/甲/立绘', '收藏/角色/乙/立绘'],
-    enqueue(mediaId, relativeDir, fileName) {
-      const existing = jobs.get(mediaId)
+    enqueue(entryId, mediaId, relativeDir, fileName) {
+      const existing = jobs.get(entryId)
       if (existing?.state === 'saved' || existing?.state === 'sending') {
         existing.phoneRelativeDir = relativeDir
+        existing.entryDeleted = false
         emit()
         return
       }
-      jobs.set(mediaId, {
-        jobId: 'mock-' + mediaId + '-' + Date.now(),
+      jobs.set(entryId, {
+        jobId: 'mock-' + entryId + '-' + Date.now(),
+        entryId,
         mediaId,
         relativeDir,
         phoneRelativeDir: relativeDir,
+        entryDeleted: false,
         fileName,
         state: 'waiting',
         attempts: 0,
@@ -136,15 +150,70 @@ function createMockComputer(): Computer & { __mock: MockControl } {
       })
       emit()
     },
-    cancel(mediaId) {
-      const existing = jobs.get(mediaId)
+    cancel(entryId) {
+      const existing = jobs.get(entryId)
       if (existing?.state === 'saved' || existing?.state === 'sending') {
         existing.phoneRelativeDir = ''
         emit()
       } else if (existing) {
-        jobs.delete(mediaId)
+        jobs.delete(entryId)
         emit()
       }
+    },
+    deleteEntry(entryId) {
+      const existing = jobs.get(entryId)
+      if (!existing) return 'none'
+      if (existing.state === 'saved' || existing.state === 'sending') {
+        existing.phoneRelativeDir = ''
+        existing.entryDeleted = true
+        existing.updatedAtMs = Date.now()
+        emit()
+        return existing.state
+      }
+      const outcome: DeleteTransferOutcome =
+        existing.lastErrorCode === 'TARGET_CHANGED' ? 'target_changed' : 'cancelled'
+      jobs.delete(entryId)
+      emit()
+      return outcome
+    },
+    restoreEntry(entryId, mediaId, relativeDir, fileName, outcome) {
+      if (outcome === 'none') return
+      const existing = jobs.get(entryId)
+      if (existing) {
+        existing.entryDeleted = false
+        existing.phoneRelativeDir = relativeDir ?? ''
+        existing.updatedAtMs = Date.now()
+        emit()
+        return
+      }
+      if (!relativeDir) return
+      if (outcome === 'target_changed') {
+        jobs.set(entryId, {
+          jobId: 'mock-' + entryId + '-' + Date.now(),
+          entryId,
+          mediaId,
+          relativeDir,
+          phoneRelativeDir: relativeDir,
+          entryDeleted: false,
+          fileName,
+          state: 'failed',
+          attempts: 0,
+          remotePath: null,
+          lastError: '电脑目标已更换，请确认后手动重试',
+          lastErrorCode: 'TARGET_CHANGED',
+          updatedAtMs: Date.now(),
+        })
+        emit()
+        return
+      }
+      mock.enqueue(entryId, mediaId, relativeDir, fileName)
+    },
+    markSending(entryId) {
+      const existing = jobs.get(entryId)
+      if (!existing) return
+      existing.state = 'sending'
+      existing.updatedAtMs = Date.now()
+      emit()
     },
     reset() {
       state = { address: '', share: '', root: '', username: '', domain: '', password: '' }
@@ -174,7 +243,7 @@ function createMockComputer(): Computer & { __mock: MockControl } {
   }
 
   function snapshot(): TransferSnapshot {
-    const items = [...jobs.values()].sort((a, b) => b.updatedAtMs - a.updatedAtMs || b.mediaId - a.mediaId)
+    const items = [...jobs.values()].sort((a, b) => b.updatedAtMs - a.updatedAtMs || b.entryId - a.entryId)
     let waiting = 0,
       sending = 0,
       saved = 0,
@@ -209,7 +278,7 @@ function createMockComputer(): Computer & { __mock: MockControl } {
       saved = 0,
       failed = 0
     for (const item of jobs.values()) {
-      if (item.state !== 'waiting') continue
+      if (item.state !== 'waiting' || item.entryDeleted) continue
       attempted++
       if (mock.offline) {
         item.lastError = '电脑未连接，恢复后自动补传'

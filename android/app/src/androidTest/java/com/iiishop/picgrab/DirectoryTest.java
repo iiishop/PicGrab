@@ -40,6 +40,7 @@ public class DirectoryTest {
         values.put(Media.DISPLAY_NAME, "directory-test.png");
         values.put(Media.MIME_TYPE, "image/png");
         values.put(Media.RELATIVE_PATH, path);
+        values.put(Media.IS_PENDING, 1);
         Uri uri = resolver.insert(Media.EXTERNAL_CONTENT_URI, values);
         assertNotNull(uri);
         fixtures.add(uri);
@@ -48,6 +49,9 @@ public class DirectoryTest {
             bitmap.eraseColor(color);
             assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out));
         }
+        ContentValues publish = new ContentValues();
+        publish.put(Media.IS_PENDING, 0);
+        assertEquals(1, resolver.update(uri, publish, null, null));
         return uri;
     }
 
@@ -65,8 +69,8 @@ public class DirectoryTest {
     }
 
     private Uri copy(PhotoStore store, String id) throws Exception {
-        Uri uri = Uri.parse(store.one(Ledger.PHOTO + "WHERE media_id=?", id).getString("storedUri"));
-        fixtures.add(uri);
+        Uri uri = Uri.parse(store.one(Ledger.PHOTO + "WHERE entry_id=?", id).getString("storedUri"));
+        if (!"file".equals(uri.getScheme())) fixtures.add(uri);
         readable(uri);
         return uri;
     }
@@ -79,7 +83,7 @@ public class DirectoryTest {
         File queue = new File(dir, "transfer_queue.db");
         try {
             try (SQLiteDatabase db = SQLiteDatabase.openOrCreateDatabase(queue, null)) {
-                db.execSQL(TransferLedger.SCHEMA[0].replace(",phone_relative_dir TEXT", ""));
+                db.execSQL(TransferLedger.SCHEMA_V2.replace(",phone_relative_dir TEXT", ""));
                 db.execSQL("INSERT INTO transfer_jobs(job_id,media_id,relative_dir,file_name,source_uri,state," +
                         "eligible_at_ms,created_at_ms,updated_at_ms,remote_path) VALUES('j',1,'甲','a.png'," +
                         "'src','saved',0,0,0,'甲/a.png')");
@@ -87,9 +91,10 @@ public class DirectoryTest {
             }
             try (PhotoStore photos = new PhotoStore(isolated)) {
                 photos.createDirectory(null, "乙");
-                photos.db().execSQL(Ledger.DISCOVER, new Object[]{1, "src", "a.png", 1, 1, 1, 1});
-                photos.db().execSQL(Ledger.MOVE, new Object[]{1, 1, "copy", 1});
-                photos.db().execSQL("INSERT INTO location_changes VALUES(1)");
+                long entryId = photos.registerDiscovered(1, "src", "a.png", 1, 1, 1, 1);
+                assertEquals(1L, entryId);
+                photos.db().execSQL(Ledger.MOVE, new Object[]{1, 1, "copy", entryId});
+                photos.db().execSQL("INSERT INTO location_changes VALUES(?)", new Object[]{entryId});
             }
             try (TransferHub hub = new TransferHub(isolated)) {
                 assertNull(hub.snapshot(1).items.get(0).phoneRelativeDir);
@@ -115,12 +120,14 @@ public class DirectoryTest {
         };
         try {
             Uri a = image("Pictures/"), b = image("Pictures/");
-            String id = a.getLastPathSegment(), second = b.getLastPathSegment();
+            String id, second;
             String top, child;
             try (PhotoStore store = new PhotoStore(isolated); TransferHub hub = new TransferHub(isolated)) {
                 Archives archives = new Archives(isolated, store, hub);
-                for (Uri uri : fixtures) store.db().execSQL(Ledger.DISCOVER,
-                        new Object[]{uri.getLastPathSegment(), uri.toString(), "fixture.png", 8, 8, 1, 1});
+                id = Long.toString(store.registerDiscovered(
+                        Long.parseLong(a.getLastPathSegment()), a.toString(), "fixture.png", 8, 8, 1, 1));
+                second = Long.toString(store.registerDiscovered(
+                        Long.parseLong(b.getLastPathSegment()), b.toString(), "fixture.png", 8, 8, 1, 1));
                 top = store.createDirectory(null, "甲").getString("id");
                 archives.defer(id, true);
                 assertEquals(1, store.state(true).getInt("deferredCount"));
@@ -155,7 +162,7 @@ public class DirectoryTest {
                 assertEquals(1, store.directory(top).getInt("photoCount"));
                 assertEquals(1, store.directory(child).getInt("photoCount"));
                 try (TransferStore queue = new TransferStore(isolated)) {
-                    assertEquals("甲/头像", queue.findByMediaId(Long.parseLong(id)).relativeDir);
+                    assertEquals("甲/头像", queue.findByEntryId(Long.parseLong(id)).relativeDir);
                 }
                 for (int mode : new int[]{0, 2}) {
                     Uri orphan = image("Pictures/PicGrab/甲/");
@@ -180,7 +187,7 @@ public class DirectoryTest {
                 assertFalse(exists(root));
                 copy(store, id);
                 archives.back(second);
-                assertTrue(store.one(Ledger.PHOTO + "WHERE media_id=?", second).isNull("storedUri"));
+                assertTrue(store.one(Ledger.PHOTO + "WHERE entry_id=?", second).isNull("storedUri"));
                 readable(b);
                 assertEquals(1, hub.snapshot(10).waiting);
                 assertEquals(0, store.list("SELECT * FROM transfers").length());
@@ -247,7 +254,7 @@ public class DirectoryTest {
                 Archives archive = new Archives(isolated, store);
                 for (String id : new String[]{"2","3"}) {
                     archive.archive(id, folder);
-                    Uri copy = Uri.parse(store.one(Ledger.PHOTO + "WHERE media_id=?", id).getString("storedUri"));
+                    Uri copy = Uri.parse(store.one(Ledger.PHOTO + "WHERE entry_id=?", id).getString("storedUri"));
                     fixtures.add(copy);
                     readable(copy);
                 }
@@ -285,16 +292,18 @@ public class DirectoryTest {
         };
         try {
             Uri a = image("Pictures/"), b = image("Pictures/");
-            String id = a.getLastPathSegment();
+            String mediaA = a.getLastPathSegment();
+            String entryA, entryB;
             long now = System.currentTimeMillis();
             Scan event = Scan.event(now, now, now);
             try (PhotoStore store = new PhotoStore(isolated)) {
                 store.create(null, "A");
                 store.create("1", "B");
-                for (Uri uri : fixtures)
-                    store.db().execSQL(Ledger.DISCOVER, new Object[]{uri.getLastPathSegment(),
-                            uri.toString(), "fixture.png", 8, 8, 1, 1});
-                store.db().execSQL(Ledger.EXCLUDE, new Object[]{id, 1, 1});
+                entryA = Long.toString(store.registerDiscovered(
+                        Long.parseLong(mediaA), a.toString(), "fixture.png", 8, 8, 1, 1));
+                entryB = Long.toString(store.registerDiscovered(
+                        Long.parseLong(b.getLastPathSegment()), b.toString(), "fixture.png", 8, 8, 1, 1));
+                store.db().execSQL(Ledger.EXCLUDE, new Object[]{mediaA, 1, 1});
                 store.apply(Scan.initialize(now, now), null);
                 assertEquals(2, store.state(true).getJSONArray("photos").length());
                 ContentValues trash = new ContentValues();
@@ -302,10 +311,10 @@ public class DirectoryTest {
                 assertEquals(1, resolver.update(a, trash, null, null));
                 store.apply(event, new ArrayList<>());
                 assertEquals(1, store.state(true).getJSONArray("photos").length());
-                assertThrows(java.io.IOException.class, () -> new Archives(isolated, store).archive(id, "1"));
+                assertThrows(java.io.IOException.class, () -> new Archives(isolated, store).archive(entryA, "1"));
                 assertEquals(0, store.list("SELECT * FROM transfers").length());
                 readable(b);
-                new Archives(isolated, store).archive(b.getLastPathSegment(), "1");
+                new Archives(isolated, store).archive(entryB, "1");
                 Uri copy = Uri.parse(store.one(Ledger.ARCHIVED, "1").getString("storedUri"));
                 fixtures.add(copy);
                 assertEquals(1, resolver.delete(b, null, null));
@@ -338,13 +347,15 @@ public class DirectoryTest {
         };
         try {
             Uri a = image("Pictures/", 0xffff0000), b = image("Pictures/", 0xff0000ff);
-            String first = a.getLastPathSegment(), second = b.getLastPathSegment();
+            String first, second;
             String source, parent, nested, empty, destination, leaf;
             Uri archived, existing;
             try (PhotoStore store = new PhotoStore(isolated); TransferHub hub = new TransferHub(isolated)) {
                 Archives archives = new Archives(isolated, store, hub);
-                for (Uri uri : fixtures) store.db().execSQL(Ledger.DISCOVER,
-                        new Object[]{uri.getLastPathSegment(), uri.toString(), "same.png", 8, 8, 1, 1});
+                first = Long.toString(store.registerDiscovered(
+                        Long.parseLong(a.getLastPathSegment()), a.toString(), "same.png", 8, 8, 1, 1));
+                second = Long.toString(store.registerDiscovered(
+                        Long.parseLong(b.getLastPathSegment()), b.toString(), "same.png", 8, 8, 1, 1));
                 source = store.createDirectory(null, "A").optString("id");
                 nested = store.createDirectory(source, "X").optString("id");
                 empty = store.createDirectory(nested, "空").optString("id");
@@ -424,6 +435,208 @@ public class DirectoryTest {
                     }, null).attempted);
                 }
                 assertEquals(0, store.list("PRAGMA foreign_key_check").length());
+            }
+        } finally {
+            for (Uri uri : fixtures) if (exists(uri)) resolver.delete(uri, null, null);
+            SQLiteDatabase.deleteDatabase(new File(dir, "picgrab.db"));
+            SQLiteDatabase.deleteDatabase(new File(dir, "transfer_queue.db"));
+            dir.delete();
+        }
+    }
+
+    private byte[] readBytes(Uri uri) throws Exception {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        try (InputStream in = "file".equals(uri.getScheme())
+                ? new java.io.FileInputStream(new File(uri.getPath()))
+                : resolver.openInputStream(uri)) {
+            assertNotNull(in);
+            byte[] buf = new byte[4096];
+            for (int n; (n = in.read(buf)) != -1;) out.write(buf, 0, n);
+        }
+        return out.toByteArray();
+    }
+
+    private int galleryCount(String relativePath) {
+        try (android.database.Cursor c = resolver.query(Media.EXTERNAL_CONTENT_URI, new String[]{Media._ID},
+                Media.RELATIVE_PATH + "=?", new String[]{relativePath}, null)) {
+            assertNotNull(c);
+            return c.getCount();
+        }
+    }
+
+    @Test public void copyTwiceToABCDeleteBUndoDeleteLastAndFolderMove() throws Exception {
+        File dir = Files.createTempDirectory(app.getCacheDir().toPath(), "dea999-").toFile();
+        Context isolated = new ContextWrapper(app) {
+            @Override public File getNoBackupFilesDir() { return dir; }
+        };
+        try {
+            ContentValues values = new ContentValues();
+            values.put(Media.DISPLAY_NAME, "12345678_p0.png");
+            values.put(Media.MIME_TYPE, "image/png");
+            values.put(Media.RELATIVE_PATH, "Pictures/ShaftImages/");
+            values.put(Media.IS_PENDING, 1);
+            Uri orig = resolver.insert(Media.EXTERNAL_CONTENT_URI, values);
+            assertNotNull(orig);
+            fixtures.add(orig);
+            try (OutputStream out = resolver.openOutputStream(orig)) {
+                assertTrue(Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, out));
+            }
+            ContentValues publish = new ContentValues();
+            publish.put(Media.IS_PENDING, 0);
+            assertEquals(1, resolver.update(orig, publish, null, null));
+            byte[] origBytes = readBytes(orig);
+            int beforeShaftCount = galleryCount("Pictures/ShaftImages/");
+            long now = System.currentTimeMillis();
+            long origMediaId = Long.parseLong(orig.getLastPathSegment());
+
+            String dirA, dirB, dirC, dirY, dirX, entryA, entryB, entryC;
+            try (PhotoStore store = new PhotoStore(isolated); TransferHub hub = new TransferHub(isolated)) {
+                Archives archives = new Archives(isolated, store, hub);
+                store.apply(Scan.initialize(now - 120_000L, now + 60_000L), null);
+                dirA = store.createDirectory(null, "A").getString("id");
+                dirB = store.createDirectory(null, "B").getString("id");
+                dirC = store.createDirectory(null, "C").getString("id");
+                dirY = store.createDirectory(null, "Y").getString("id");
+                dirX = store.createDirectory(null, "X").getString("id");
+
+                entryA = Long.toString(store.registerDiscovered(
+                        origMediaId, orig.toString(), "1.png", 8, 8, now - 10_000L, now));
+                assertEquals(-1L, store.registerDiscovered(
+                        origMediaId, orig.toString(), "1.png", 8, 8, now - 10_000L, now));
+                archives.sort(entryA, dirA);
+                Uri copyA = copy(store, entryA);
+
+                // Duplicate twice to root (+ one extra copy to test undoDuplicate removes only that copy).
+                int beforePicGrabCount = galleryCount("Pictures/PicGrab/");
+                entryB = Long.toString(archives.duplicateToRoot(entryA).getLong("entryId"));
+                entryC = Long.toString(archives.duplicateToRoot(entryA).getLong("entryId"));
+                String extra = Long.toString(archives.duplicateToRoot(entryA).getLong("entryId"));
+                assertEquals(1, store.directoryPhotos(dirA, false).getJSONArray("photos").length());
+                assertEquals(beforeShaftCount, galleryCount("Pictures/ShaftImages/"));
+                assertEquals(beforePicGrabCount, galleryCount("Pictures/PicGrab/"));
+                assertEquals(1, hub.snapshot(20).waiting);
+
+                // Undo only the extra copy; B and C stay in root.
+                archives.undoDuplicate(extra);
+                assertEquals(1, store.directoryPhotos(dirA, false).getJSONArray("photos").length());
+                assertEquals(0, store.list(Ledger.PHOTO + "WHERE entry_id=?", extra).length());
+                assertEquals(2, store.list(Ledger.ROOT + "AND media_id=?", Long.toString(origMediaId)).length());
+
+                // Sort B and C independently -> 3 independent transfer jobs sharing mediaId!
+                archives.sort(entryB, dirB);
+                archives.sort(entryC, dirC);
+                Uri copyB = copy(store, entryB);
+                Uri copyC = copy(store, entryC);
+                assertArrayEquals(origBytes, readBytes(copyA));
+                assertArrayEquals(origBytes, readBytes(copyB));
+                assertArrayEquals(origBytes, readBytes(copyC));
+                assertEquals(3, hub.snapshot(20).waiting);
+
+                // Real DEA-998 moveDirectory(X -> Y/X) with a fourth copy in X: only X's copy & job move!
+                String entryX = Long.toString(archives.duplicateToRoot(entryA).getLong("entryId"));
+                archives.sort(entryX, dirX);
+                Uri copyX = copy(store, entryX);
+                archives.moveDirectory(dirX, dirY, null, null);
+                try (TransferStore ts = new TransferStore(isolated)) {
+                    assertEquals("Y/X", ts.findByEntryId(Long.parseLong(entryX)).relativeDir);
+                    assertEquals("A", ts.findByEntryId(Long.parseLong(entryA)).relativeDir);
+                    assertEquals("B", ts.findByEntryId(Long.parseLong(entryB)).relativeDir);
+                    assertEquals("C", ts.findByEntryId(Long.parseLong(entryC)).relativeDir);
+                }
+                assertArrayEquals(origBytes, readBytes(copyX));
+                // Copy inside moved folder X can still be independently duplicated and deleted!
+                String entryFromMoved = Long.toString(archives.duplicateToRoot(entryX).getLong("entryId"));
+                archives.undoDuplicate(entryFromMoved);
+                assertEquals("cancelled", archives.softDelete(entryX).getString("transferOutcome"));
+
+                // Soft-delete B while waiting -> cancelled, A & C untouched, original gallery count & bytes unchanged!
+                org.json.JSONObject delB = archives.softDelete(entryB);
+                assertEquals("cancelled", delB.getString("transferOutcome"));
+                assertEquals(0, store.directory(dirB).getInt("photoCount"));
+                assertEquals(1, store.directory(dirA).getInt("photoCount"));
+                assertEquals(1, store.directory(dirC).getInt("photoCount"));
+                assertEquals(2, hub.snapshot(20).waiting);
+                assertEquals(beforeShaftCount, galleryCount("Pictures/ShaftImages/"));
+                assertArrayEquals(origBytes, readBytes(orig));
+
+                // Undo delete of B -> restores B and its waiting transfer job!
+                archives.undoDelete(entryB, delB.getString("transferOutcome"));
+                assertEquals(1, store.directory(dirB).getInt("photoCount"));
+                assertEquals(3, hub.snapshot(20).waiting);
+
+                // Delete B again, and delete A & C (last copies!) -> rescan & restart must NOT resurrect!
+                archives.softDelete(entryB);
+                archives.softDelete(entryA);
+                archives.softDelete(entryC);
+                assertEquals(0, store.directory(dirA).getInt("photoCount"));
+                assertEquals(0, store.directory(dirB).getInt("photoCount"));
+                assertEquals(0, store.directory(dirC).getInt("photoCount"));
+                assertEquals(0, hub.snapshot(20).waiting);
+            }
+
+            // Reopen after restart and run boot scan + event scan + earlier initialTime + repeat discovery -> 0 resurrections!
+            try (PhotoStore store = new PhotoStore(isolated)) {
+                long after = System.currentTimeMillis();
+                List<com.getcapacitor.JSObject> events = new ArrayList<>();
+                assertEquals(0, store.apply(Scan.boot(now - 120_000L, now, after), events));
+                assertEquals(0, store.apply(Scan.event(now - 120_000L, after, after + 1000L), events));
+                assertEquals(0, store.apply(Scan.change(now - 120_000L, after, now - 600_000L), events));
+                assertEquals(-1L, store.registerDiscovered(
+                        origMediaId, orig.toString(), "1.png", 12, 12, now - 10_000L, after));
+                assertEquals(0, events.size());
+                assertEquals(0, store.list(Ledger.PHOTO + "WHERE media_id=? AND deleted_at_ms IS NULL",
+                        Long.toString(origMediaId)).length());
+                assertEquals(beforeShaftCount, galleryCount("Pictures/ShaftImages/"));
+                assertArrayEquals(origBytes, readBytes(orig));
+                assertEquals(0, store.list("PRAGMA foreign_key_check").length());
+            }
+        } finally {
+            for (Uri uri : fixtures) if (exists(uri)) resolver.delete(uri, null, null);
+            SQLiteDatabase.deleteDatabase(new File(dir, "picgrab.db"));
+            SQLiteDatabase.deleteDatabase(new File(dir, "transfer_queue.db"));
+            dir.delete();
+        }
+    }
+
+    @Test public void copySurvivesDeletedOriginalAndDeletedSourceEntry() throws Exception {
+        File dir = Files.createTempDirectory(app.getCacheDir().toPath(), "dea999-indep-").toFile();
+        Context isolated = new ContextWrapper(app) {
+            @Override public File getNoBackupFilesDir() { return dir; }
+        };
+        try {
+            Uri orig = image("Pictures/");
+            byte[] origBytes = readBytes(orig);
+            try (PhotoStore store = new PhotoStore(isolated); TransferHub hub = new TransferHub(isolated)) {
+                Archives archives = new Archives(isolated, store, hub);
+                String dirA = store.createDirectory(null, "A").getString("id");
+                String dirB = store.createDirectory(null, "B").getString("id");
+                String entryA = Long.toString(store.registerDiscovered(
+                        Long.parseLong(orig.getLastPathSegment()), orig.toString(), "1.png", 8, 8, 1, 1));
+                archives.sort(entryA, dirA);
+                Uri copyA = copy(store, entryA);
+
+                // Delete original from system gallery before copying!
+                assertEquals(1, resolver.delete(orig, null, null));
+                assertFalse(exists(orig));
+
+                // Duplicate Entry A -> gets an app-private file:// copy without touching MediaStore.
+                String entryB = Long.toString(archives.duplicateToRoot(entryA).getLong("entryId"));
+                String privateUriStr = store.one(Ledger.PHOTO + "WHERE entry_id=?", entryB).getString("storedUri");
+                assertTrue(privateUriStr.startsWith("file://"));
+
+                // Soft-delete Entry A and even remove Entry A's MediaStore copy -> Entry B STILL opens & sorts to B!
+                archives.softDelete(entryA);
+                assertEquals(1, resolver.delete(copyA, null, null));
+                assertArrayEquals(origBytes, readBytes(Uri.parse(privateUriStr)));
+                long now = System.currentTimeMillis();
+                store.apply(Scan.boot(now, now, now), null);
+                assertEquals(1, store.state(true).getJSONArray("photos").length());
+
+                archives.sort(entryB, dirB);
+                Uri copyB = copy(store, entryB);
+                assertArrayEquals(origBytes, readBytes(copyB));
+                // Private temp file cleaned up after sorting into B!
+                assertFalse(new File(Uri.parse(privateUriStr).getPath()).exists());
             }
         } finally {
             for (Uri uri : fixtures) if (exists(uri)) resolver.delete(uri, null, null);

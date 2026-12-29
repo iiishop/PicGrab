@@ -202,6 +202,10 @@ public class ShaftWatcherPlugin extends Plugin {
         return Long.toString(value);
     }
 
+    private static String entryId(PluginCall call) {
+        return call.getData().has("entryId") ? id(call, "entryId") : id(call, "mediaId");
+    }
+
     private void open(PluginCall call) {
         run(call, () -> {
             JSObject config = store.config();
@@ -273,28 +277,28 @@ public class ShaftWatcherPlugin extends Plugin {
     @PluginMethod public void sortPhoto(PluginCall call) {
         run(call, () -> {
             if (!hasAccess()) throw new SecurityException();
-            return archives.sort(id(call, "mediaId"), id(call, "targetDirectoryId"));
+            return archives.sort(entryId(call), id(call, "targetDirectoryId"));
         });
     }
 
     @PluginMethod public void returnPhotoToParent(PluginCall call) {
         run(call, () -> {
             if (!hasAccess()) throw new SecurityException();
-            return archives.back(id(call, "mediaId"));
+            return archives.back(entryId(call));
         });
     }
 
     @PluginMethod public void deferPhoto(PluginCall call) {
         run(call, () -> {
             if (!hasAccess()) throw new SecurityException();
-            archives.defer(id(call, "mediaId"), true);
+            archives.defer(entryId(call), true);
             return null;
         });
     }
 
     @PluginMethod public void restoreDeferredPhoto(PluginCall call) {
         run(call, () -> {
-            archives.defer(id(call, "mediaId"), false);
+            archives.defer(entryId(call), false);
             return null;
         });
     }
@@ -302,9 +306,38 @@ public class ShaftWatcherPlugin extends Plugin {
     @PluginMethod public void undoMove(PluginCall call) {
         run(call, () -> {
             if (!hasAccess()) throw new SecurityException();
-            archives.undoMove(id(call, "mediaId"), directoryId(call, "expectedDirectoryId"),
+            archives.undoMove(entryId(call), directoryId(call, "expectedDirectoryId"),
                     directoryId(call, "restoreDirectoryId"), call.getBoolean("restoreDeferred", false),
                     call.getData().isNull("decrementDirectoryId") ? null : id(call, "decrementDirectoryId"));
+            return null;
+        });
+    }
+
+    @PluginMethod public void duplicatePhotoToRoot(PluginCall call) {
+        run(call, () -> {
+            if (!hasAccess()) throw new SecurityException();
+            return archives.duplicateToRoot(entryId(call));
+        });
+    }
+
+    @PluginMethod public void undoDuplicatePhoto(PluginCall call) {
+        run(call, () -> {
+            archives.undoDuplicate(entryId(call));
+            return null;
+        });
+    }
+
+    @PluginMethod public void deletePhotoEntry(PluginCall call) {
+        run(call, () -> {
+            if (!hasAccess()) throw new SecurityException();
+            return archives.softDelete(entryId(call));
+        });
+    }
+
+    @PluginMethod public void undoDeletePhoto(PluginCall call) {
+        run(call, () -> {
+            if (!hasAccess()) throw new SecurityException();
+            archives.undoDelete(entryId(call), call.getString("transferOutcome", "none"));
             return null;
         });
     }
@@ -363,9 +396,9 @@ public class ShaftWatcherPlugin extends Plugin {
     @PluginMethod public void archivePhoto(PluginCall call) {
         run(call, () -> {
             if (!hasAccess()) throw new SecurityException();
-            String mediaId = id(call, "mediaId");
+            String entry = entryId(call);
             String subfolderId = id(call, "subfolderId");
-            archives.archive(mediaId, subfolderId);
+            archives.archive(entry, subfolderId);
             return null;
         });
     }
@@ -373,8 +406,8 @@ public class ShaftWatcherPlugin extends Plugin {
     @PluginMethod public void undoArchivePhoto(PluginCall call) {
         run(call, () -> {
             if (!hasAccess()) throw new SecurityException();
-            String mediaId = id(call, "mediaId");
-            archives.undo(mediaId);
+            String entry = entryId(call);
+            archives.undo(entry);
             refresh();
             return null;
         });

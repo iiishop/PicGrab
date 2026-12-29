@@ -1,5 +1,5 @@
 .veil.sort {
-  background: rgb(245 245 247 / 86%);
+  background: rgb(245 245 247 / 94%);
   animation: fade var(--transition);
   z-index: 20;
 }
@@ -11,9 +11,101 @@
   background: var(--color-card-white);
   font-size: 14px;
   gap: 8px;
-  height: 64px;
+  height: 52px;
   justify-content: space-between;
   overflow-wrap: anywhere;
+}
+.safe > header.top-zones-header {
+  position: relative;
+  z-index: 4;
+  height: 72px;
+  padding: 6px 12px;
+  gap: 16px;
+  background: transparent;
+  backdrop-filter: none;
+  border-bottom: 0;
+  transition: opacity 140ms var(--ease);
+}
+.safe > header.top-zones-header.dock-hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+.top-zones-tap {
+  position: absolute;
+  top: 56px;
+  left: 12px;
+  right: 12px;
+  height: 44px;
+  display: flex;
+  gap: 16px;
+  z-index: 4;
+}
+.top-zone {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  min-height: 0;
+  padding: 0 12px;
+  border-radius: 16px;
+  background: rgb(255 255 255 / 94%);
+  box-shadow:
+    0 4px 14px rgb(0 0 0 / 8%),
+    inset 0 0 0 1px var(--line);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  pointer-events: none;
+  transition:
+    transform 160ms var(--ease),
+    background-color 160ms var(--ease),
+    color 160ms var(--ease),
+    box-shadow 160ms var(--ease);
+}
+.top-zones-tap .top-zone {
+  pointer-events: auto;
+  border-radius: 14px;
+}
+.top-zone-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  line-height: 18px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.top-zone-title b {
+  font-weight: 600;
+}
+.top-zone small {
+  font-size: 11px;
+  line-height: 14px;
+  color: inherit;
+  opacity: 0.92;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.top-zone.copy {
+  color: var(--color-system-blue);
+}
+.top-zone.delete {
+  color: var(--color-alert-red);
+}
+.top-zone.copy.hit {
+  background: var(--color-system-blue);
+  color: white;
+  transform: scale(1.03);
+  box-shadow: 0 8px 20px rgb(0 113 227 / 32%);
+}
+.top-zone.delete.hit {
+  background: var(--color-alert-red);
+  color: white;
+  transform: scale(1.03);
+  box-shadow: 0 8px 20px rgb(255 59 48 / 32%);
 }
 .safe header button {
   flex: none;
@@ -156,7 +248,7 @@
   height: calc(148px + var(--bottom));
   overflow: hidden;
   pointer-events: none;
-  background: linear-gradient(transparent, #dfedff 60%, #f4f9ff);
+  background: linear-gradient(transparent, rgb(223 237 255 / 95%) 48%, #f4f9ff 82%);
   opacity: 0;
   transform: translateY(12px);
   transition:
@@ -208,8 +300,27 @@
   font-size: 20px;
   line-height: 28px;
 }
+.selection-light[data-tone='danger'] {
+  background: linear-gradient(transparent, rgb(255 228 226 / 95%) 48%, #fff4f3 82%);
+}
+.selection-light[data-tone='danger'] .glow {
+  background:
+    radial-gradient(ellipse 28% 6% at 50% 100%, white 24%, transparent),
+    radial-gradient(ellipse 27% 56% at 50% 100%, #ffb7b2, transparent),
+    radial-gradient(ellipse 39% 90% at 50% 100%, #ff5a52, transparent),
+    radial-gradient(ellipse 36% 62% at 74% 100%, #ff8a80, transparent);
+}
+.selection-light[data-tone='danger'] .glow::before {
+  background: linear-gradient(90deg, transparent, #ff9e98, white, #ff9e98, transparent);
+  box-shadow: 0 0 16px 3px #ff6e6680;
+}
+.selection-light[data-tone='danger'] .destination {
+  color: #6b1111;
+}
 @media (prefers-reduced-motion: reduce) {
-  .selection-light {
+  .selection-light,
+  .top-zone.copy.hit,
+  .top-zone.delete.hit {
     transform: none;
   }
 }
