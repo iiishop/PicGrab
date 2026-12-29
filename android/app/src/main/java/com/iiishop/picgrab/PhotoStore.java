@@ -141,4 +141,121 @@ final class PhotoStore extends SQLiteOpenHelper {
         }
         return count;
     }
+
+    JSObject diagnose(int sdkInt, boolean hasFullAccess, boolean hasPartialAccess) {
+        long now = System.currentTimeMillis();
+        long recentCutoff = now - 10L * 60L * 1000L;
+        JSObject config = config();
+        boolean hasInitial = !config.isNull("initialTimeMs");
+        long initialTimeMs = hasInitial ? config.optLong("initialTimeMs") : 0L;
+        long ledgerCount = one("SELECT COUNT(*) AS total FROM photos").optLong("total", 0L);
+
+        JSObject report = new JSObject();
+        report.put("checkedAtMs", now);
+        report.put("sdkInt", sdkInt);
+        report.put("hasFullAccess", hasFullAccess);
+        report.put("hasPartialAccess", hasPartialAccess);
+        report.put("initialTimeMs", hasInitial ? initialTimeMs : JSONObject.NULL);
+        report.put("lastScanEndMs", config.isNull("lastScanEndMs") ? JSONObject.NULL : config.optLong("lastScanEndMs"));
+        report.put("ledgerCount", ledgerCount);
+        report.put("expectedPath", ShaftSession.DIRECTORY);
+        report.put("expectedOwner", ShaftSession.OWNER);
+
+        int totalVisible = 0;
+        int recent10mCount = 0;
+        int inWindowCount = 0;
+        int pathMatchedCount = 0;
+        int ownerMatchedCount = 0;
+        int nameMatchedCount = 0;
+        int readyMatchedCount = 0;
+        int anyPathExactCount = 0;
+        int anyPathShaftLikeCount = 0;
+        int anyOwnerExactCount = 0;
+        int anyOwnerNullCount = 0;
+        int anyNameMatchedCount = 0;
+        JSArray samples = new JSArray();
+        String queryError = null;
+
+        String[] columns = { Media._ID, Media.OWNER_PACKAGE_NAME, Media.RELATIVE_PATH, Media.DISPLAY_NAME,
+                Media.IS_PENDING, Media.SIZE, Media.DATE_ADDED, Media.DATE_MODIFIED };
+        try (Cursor c = resolver.query(Media.EXTERNAL_CONTENT_URI, columns, null, null, Media._ID + " DESC")) {
+            if (c == null) {
+                queryError = "图库查询返回空游标";
+            } else {
+                while (c.moveToNext()) {
+                    totalVisible++;
+                    String owner = c.getString(1);
+                    String path = c.getString(2);
+                    String name = c.getString(3);
+                    boolean pending = c.getInt(4) != 0;
+                    long size = c.getLong(5);
+                    long dateAddedSec = c.getLong(6);
+                    long dateModifiedSec = c.getLong(7);
+                    long addedMs = Scan.added(dateAddedSec, dateModifiedSec);
+
+                    boolean inWindow = hasInitial && addedMs >= initialTimeMs && addedMs <= now;
+                    boolean pathMatched = ShaftSession.matchesPath(path);
+                    boolean ownerMatched = ShaftSession.matchesOwner(owner);
+                    boolean nameMatched = ShaftSession.matchesName(name);
+                    boolean ready = ShaftSession.matchesReady(pending, size);
+
+                    if (addedMs >= recentCutoff && addedMs <= now) recent10mCount++;
+                    if (pathMatched) anyPathExactCount++;
+                    if (ShaftSession.looksLikeShaftPath(path)) anyPathShaftLikeCount++;
+                    if (ownerMatched) anyOwnerExactCount++;
+                    if (owner == null || owner.isEmpty()) anyOwnerNullCount++;
+                    if (nameMatched) anyNameMatchedCount++;
+
+                    if (inWindow) {
+                        inWindowCount++;
+                        if (pathMatched) {
+                            pathMatchedCount++;
+                            if (ownerMatched) {
+                                ownerMatchedCount++;
+                                if (nameMatched) {
+                                    nameMatchedCount++;
+                                    if (ready) readyMatchedCount++;
+                                }
+                            }
+                        }
+                    }
+
+                    if (samples.length() < 5) {
+                        JSObject sample = new JSObject();
+                        sample.put("path", ShaftSession.sanitizePath(path));
+                        sample.put("owner", owner == null || owner.isEmpty() ? "(null)" : owner);
+                        sample.put("nameShape", ShaftSession.nameShape(name));
+                        sample.put("addedAtMs", addedMs);
+                        sample.put("dateAddedSec", dateAddedSec);
+                        sample.put("inWindow", inWindow);
+                        sample.put("pathMatched", pathMatched);
+                        sample.put("ownerMatched", ownerMatched);
+                        sample.put("nameMatched", nameMatched);
+                        sample.put("ready", ready);
+                        sample.put("pending", pending);
+                        sample.put("sizeBytes", size);
+                        samples.put(sample);
+                    }
+                }
+            }
+        } catch (RuntimeException failure) {
+            queryError = failure.getClass().getSimpleName() + (failure.getMessage() == null ? "" : ": " + failure.getMessage());
+        }
+
+        report.put("queryError", queryError == null ? JSONObject.NULL : queryError);
+        report.put("totalVisible", totalVisible);
+        report.put("recent10mCount", recent10mCount);
+        report.put("inWindowCount", inWindowCount);
+        report.put("pathMatchedCount", pathMatchedCount);
+        report.put("ownerMatchedCount", ownerMatchedCount);
+        report.put("nameMatchedCount", nameMatchedCount);
+        report.put("readyMatchedCount", readyMatchedCount);
+        report.put("anyPathExactCount", anyPathExactCount);
+        report.put("anyPathShaftLikeCount", anyPathShaftLikeCount);
+        report.put("anyOwnerExactCount", anyOwnerExactCount);
+        report.put("anyOwnerNullCount", anyOwnerNullCount);
+        report.put("anyNameMatchedCount", anyNameMatchedCount);
+        report.put("samples", samples);
+        return report;
+    }
 }

@@ -389,6 +389,44 @@ img {
 .details p + p {
   margin-top: 24px;
 }
+.diagnostic .diag-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.diagnostic .secondary {
+  background: var(--color-apple-grey);
+  color: var(--text);
+  font-size: 15px;
+  padding: 12px 20px;
+}
+.diag-body {
+  margin-top: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.settings .diag-verdict {
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 500;
+}
+.diag-report {
+  margin: 0;
+  padding: 16px;
+  border-radius: var(--radius-inputs);
+  background: var(--color-apple-grey);
+  color: var(--text);
+  font:
+    400 13px/1.6 ui-monospace,
+    'SFMono-Regular',
+    Menlo,
+    Consolas,
+    monospace;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
 input,
 .clock {
   background: var(--color-apple-grey);

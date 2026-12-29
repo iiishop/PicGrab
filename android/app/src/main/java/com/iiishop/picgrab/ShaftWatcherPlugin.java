@@ -304,4 +304,13 @@ public class ShaftWatcherPlugin extends Plugin {
             return null;
         });
     }
+
+    @PluginMethod public void diagnoseScan(PluginCall call) {
+        run(call, () -> {
+            int sdk = Build.VERSION.SDK_INT;
+            boolean partial = sdk >= 34 && getContext().checkSelfPermission(
+                    Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED;
+            return store.diagnose(sdk, hasAccess(), partial);
+        });
+    }
 }

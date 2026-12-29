@@ -28,4 +28,22 @@ public class ShaftSessionTest {
         assertFalse(session.accept(4, APP, DIR, "report.jpg", false, 123));
         assertTrue(session.accept(5, APP, DIR, "作品_123.gif", false, 123));
     }
+
+    @Test public void diagnosticSanitizesPathsAndNameShapes() {
+        assertEquals("(空)", ShaftSession.sanitizePath(null));
+        assertEquals("Pictures/ShaftImages/", ShaftSession.sanitizePath("Pictures/ShaftImages/"));
+        assertEquals("Pictures/ShaftImages-R18/", ShaftSession.sanitizePath("Pictures/ShaftImages-R18/"));
+        assertEquals("Pictures/ShaftImages/<子目录>/", ShaftSession.sanitizePath("Pictures/ShaftImages/私密画师/合集/"));
+        assertTrue(ShaftSession.looksLikeShaftPath("Pictures/ShaftImages-R18/"));
+        assertTrue(ShaftSession.looksLikeShaftPath("Pictures/Pixiv/"));
+        assertFalse(ShaftSession.looksLikeShaftPath("DCIM/Camera/"));
+
+        assertEquals("(空)", ShaftSession.nameShape(null));
+        assertEquals("<文本>_<数字>_p<数字>.jpg", ShaftSession.nameShape("秘密标题_123456789_p0.JPG"));
+        assertEquals("<数字>_p<数字>.png", ShaftSession.nameShape("123456789_p0.png"));
+        assertEquals("<数字>.png", ShaftSession.nameShape("123456789.png"));
+        assertEquals("<文本>_<数字>_p<数字>_<文本><数字>.jpg", ShaftSession.nameShape("作品_123_p0_master1200.jpg"));
+        assertFalse(ShaftSession.matchesName("123456789_p0.png"));
+        assertTrue(ShaftSession.matchesName("秘密标题_123456789_p0.jpg"));
+    }
 }
