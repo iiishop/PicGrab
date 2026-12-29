@@ -1,3 +1,4 @@
+import { DirectoryLabel } from './DirectoryLabel'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { transition } from './transition'
@@ -26,6 +27,17 @@ type Receipt = {
   message: string
   end: number
 }
+
+function ReceiptMessage({ message }: { message: string }) {
+  const destination = message.match(/^(.*?已(?:归档到|退回) )(.+)$/)
+  if (!destination) return <span>{message}</span>
+  return (
+    <span className="receipt-message">
+      {destination[1]}<DirectoryLabel path={destination[2]} />
+    </span>
+  )
+}
+
 let sequence = 0
 
 export default function App() {
@@ -379,36 +391,35 @@ export default function App() {
               )
             )}
             <h1 className="directory-path" title={path}>
-              {path}
+              <DirectoryLabel path={path} />
             </h1>
-            {lib.processing && <small role="status">正在处理…</small>}
             {selected ? (
               <button className="select-mode" disabled={blocked} onClick={() => select(undefined)}>
                 取消 · {selected.size} 张
               </button>
-            ) : (
-              <>
-                {!!state.photos.length && (
-                  <button
-                    className="select-mode"
-                    disabled={blocked}
-                    onClick={() => {
-                      selectionVersion.current++
-                      select(new Map())
-                    }}
-                  >
-                    多选
-                  </button>
-                )}
-                {!lib.processing && (
-                  <small className={state.watching ? 'live' : ''}>
-                    {state.watching ? '监听中' : '未就绪'}
-                  </small>
-                )}
-                <button disabled={busy} aria-label="设置" onClick={() => configure(true)}>
-                  设置
-                </button>
-              </>
+            ) : !!state.photos.length && (
+              <button
+                className="select-mode"
+                disabled={blocked}
+                onClick={() => {
+                  selectionVersion.current++
+                  select(new Map())
+                }}
+              >
+                多选
+              </button>
+            )}
+            {lib.processing ? (
+              <small className="library-status" role="status">正在处理…</small>
+            ) : !selected && (
+              <small className={state.watching ? 'library-status live' : 'library-status'}>
+                {state.watching ? '监听中' : '未就绪'}
+              </small>
+            )}
+            {!selected && (
+              <button disabled={busy} aria-label="设置" onClick={() => configure(true)}>
+                设置
+              </button>
             )}
           </header>
           <div key={path} className="directory-strip" {...drag.handlers}>
@@ -422,7 +433,7 @@ export default function App() {
             )}
             {folders.map((d) => (
               <button data-folder={d.id} key={d.id} disabled={busy} onClick={() => go(d.id)}>
-                <span>{d.name}</span>
+                <DirectoryLabel path={d.name} />
                 <small>{d.photoCount}</small>
               </button>
             ))}
@@ -441,7 +452,7 @@ export default function App() {
                 '轻点勾选，长按已选图片一起拖动'
               ) : (
                 <>
-                  长按图片拖入目录，上拖可复制或移除，下拖
+                  长按拖入目录，上拖复制或移除，下拖
                   {current ? '退回上一级' : deferred ? '恢复到根目录' : '暂不分拣'}
                 </>
               )}
@@ -573,7 +584,7 @@ export default function App() {
             {(all ? records : records.slice(0, 1)).map((r, i) => (
               <div key={r.id}>
                 {r.entries[0].photo.storedUri ? <FolderIcon /> : <img src={src(r.entries[0].photo)} alt="" />}
-                <span>{r.message}</span>
+                <ReceiptMessage message={r.message} />
                 {!i && records.length > 1 && (
                   <button onClick={() => expand(!all)}>{records.length} 笔</button>
                 )}
