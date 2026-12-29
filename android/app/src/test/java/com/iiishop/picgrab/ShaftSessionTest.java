@@ -20,13 +20,30 @@ public class ShaftSessionTest {
         assertTrue(session.accept(3, APP, DIR, "a_2_p2.png", false, 123));
     }
 
-    @Test public void rejectsCopiesUnknownOwnerAndUnrelatedExports() {
+    @Test public void rejectsUnrelatedOwnersPathsAndExports() {
         session.finishBaseline();
-        assertFalse(session.accept(1, null, DIR, "a_1.jpg", false, 123));
-        assertFalse(session.accept(2, "other", DIR, "a_1.jpg", false, 123));
+        assertFalse(session.accept(1, "other", DIR, "a_1.jpg", false, 123));
+        assertFalse(session.accept(2, "com.iiishop.picgrab", DIR, "a_123456789_p0.jpg", false, 123));
         assertFalse(session.accept(3, APP, "Pictures/", "report_2026.jpg", false, 123));
-        assertFalse(session.accept(4, APP, DIR, "report.jpg", false, 123));
-        assertTrue(session.accept(5, APP, DIR, "作品_123.gif", false, 123));
+        assertFalse(session.accept(4, null, "Pictures/", "IMG_20261229_132011.jpg", false, 123));
+        assertFalse(session.accept(5, null, "Pictures/QQ/", "作品_123456789_p0.jpg", false, 123));
+        assertFalse(session.accept(6, "com.vivo.smartshot", "Pictures/Screenshots/", "Screenshot_20261229_125401.jpg", false, 123));
+        assertFalse(session.accept(7, APP, DIR, "report.jpg", false, 123));
+        assertTrue(session.accept(8, APP, DIR, "作品_123.gif", false, 123));
+    }
+
+    @Test public void acceptsVivoAndShaftVariantsAcrossKnownDirectories() {
+        session.finishBaseline();
+        // Real vivo API 37 Shaft download in Pictures/ root with hidden null owner.
+        assertTrue(session.accept(10, null, "Pictures/", "秘密标题_123456789_p0.jpg", false, 979000));
+        assertTrue(session.accept(11, null, "Pictures/", "秘密标题_123456789.jpg", false, 500000));
+        assertTrue(session.accept(12, null, "Pictures/", "123456789_p0.png", false, 500000));
+        // Older Shaft directory & vivo Privacy Space owner.
+        assertTrue(session.accept(13, "com.vivo.xspace", "DCIM/ShaftImages/", "pixiv_works_123456789_p0.png", false, 500000));
+        // Shaft R18 & artist subfolder variants + alternative package names.
+        assertTrue(session.accept(14, "ceui.lisa.pixiv", "Pictures/ShaftImages-R18/", "作品_123456789_p1.png", false, 500000));
+        assertTrue(session.accept(15, "ceui.pixiv.pshaft", "Pictures/ShaftImages/artist/", "123456789.png", false, 500000));
+        assertFalse(session.accept(16, null, "Pictures/PicGrab/主题/目录/", "秘密标题_123456789_p0.jpg", false, 500000));
     }
 
     @Test public void diagnosticSanitizesPathsAndNameShapes() {
@@ -46,7 +63,8 @@ public class ShaftSessionTest {
         assertEquals("<9位>_p<1位>.png", ShaftSession.nameShape("123456789_p0.png"));
         assertEquals("<9位>.png", ShaftSession.nameShape("123456789.png"));
         assertEquals("<文本>_<3位>_p<1位>_master<4位>.jpg", ShaftSession.nameShape("作品_123_p0_master1200.jpg"));
-        assertFalse(ShaftSession.matchesName("123456789_p0.png"));
-        assertTrue(ShaftSession.matchesName("秘密标题_123456789_p0.jpg"));
+        assertTrue(ShaftSession.matchesName("Pictures/", "123456789_p0.png"));
+        assertTrue(ShaftSession.matchesName("Pictures/", "秘密标题_123456789_p0.jpg"));
+        assertFalse(ShaftSession.matchesName("Pictures/", "IMG_20261229_132011.jpg"));
     }
 }

@@ -95,8 +95,8 @@ public class ShaftWatcherPlugin extends Plugin {
 
     private void scan() {
         // Android 14+ can restrict owner predicates to our own rows. Check the projected owner in Java.
-        String where = Media.RELATIVE_PATH + "=?";
-        String[] args = { ShaftSession.DIRECTORY };
+        String where = ShaftSession.pathWhere(Media.RELATIVE_PATH);
+        String[] args = ShaftSession.PATH_WHERE_ARGS;
         try (Cursor rows = resolver().query(IMAGES, COLUMNS, where, args, null)) {
             if (rows == null) throw new IllegalStateException("MediaStore unavailable");
             while (rows.moveToNext()) {

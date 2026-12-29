@@ -8,7 +8,26 @@ import java.util.regex.Pattern;
 final class ShaftSession {
     static final String OWNER = "ceui.pixiv";
     static final String DIRECTORY = "Pictures/ShaftImages/";
-    private static final Pattern ARTWORK = Pattern.compile("_[0-9]+(?:_p[0-9]+)?\\.[^.]+$");
+    static final String PICTURES_ROOT = "Pictures/";
+    static final String DCIM_DIRECTORY = "DCIM/ShaftImages/";
+    static final String EXPECTED_PATH_LABEL = "Pictures/ 及 ShaftImages";
+    static final String EXPECTED_OWNER_LABEL = "空 / Shaft / vivo.xspace";
+    static final String[] PATH_WHERE_ARGS = {
+            PICTURES_ROOT,
+            DIRECTORY,
+            DCIM_DIRECTORY,
+            "Pictures/ShaftImages/%",
+            "Pictures/ShaftImages-%",
+            "DCIM/ShaftImages/%",
+            "DCIM/ShaftImages-%"
+    };
+    private static final Pattern DEDICATED_ARTWORK = Pattern.compile("(?:^|_)[0-9]+(?:_p[0-9]+)?\\.[^.]+$");
+    private static final Pattern ROOT_ARTWORK = Pattern.compile("(?:^|_)[0-9]{7,11}(?:_p[0-9]+)?\\.[^.]+$");
+    private static final Pattern ILLUST_ARTWORK = Pattern.compile("^illust_[0-9]{7,11}(?:_[0-9]+)*\\.[^.]+$");
+    private static final Pattern PAGE_SUFFIX = Pattern.compile("_p[0-9]+\\.[^.]+$");
+    private static final Pattern NON_ARTWORK = Pattern.compile(
+            "^(?i)(?:IMG|Screenshot|mmexport|wx_camera|PANO|MVIMG|VID|SVID|Camera|qq_pic)[_-]?[0-9]"
+                    + "|_20[0-9]{6}_[0-9]{6}\\.[^.]+$");
 
     private final Set<Long> seen = new HashSet<>();
     private boolean ready;
@@ -17,16 +36,47 @@ final class ShaftSession {
         ready = true;
     }
 
+    static String pathWhere(String column) {
+        return "(" + column + " IN (?,?,?) OR "
+                + column + " LIKE ? OR "
+                + column + " LIKE ? OR "
+                + column + " LIKE ? OR "
+                + column + " LIKE ?)";
+    }
+
+    static boolean isDedicatedShaftPath(String path) {
+        if (path == null) return false;
+        return DIRECTORY.equals(path)
+                || path.startsWith(DIRECTORY)
+                || path.startsWith("Pictures/ShaftImages-")
+                || DCIM_DIRECTORY.equals(path)
+                || path.startsWith(DCIM_DIRECTORY)
+                || path.startsWith("DCIM/ShaftImages-");
+    }
+
     static boolean matchesPath(String path) {
-        return DIRECTORY.equals(path);
+        return PICTURES_ROOT.equals(path) || isDedicatedShaftPath(path);
     }
 
     static boolean matchesOwner(String owner) {
-        return OWNER.equals(owner);
+        // Android 14+ / OEM ROMs (including vivo API 37) can return null or com.vivo.xspace for third-party writes.
+        if (owner == null || owner.isEmpty()) return true;
+        return OWNER.equals(owner)
+                || owner.startsWith("ceui.pixiv.")
+                || "ceui.lisa.pixiv".equals(owner)
+                || "com.vivo.xspace".equals(owner);
     }
 
     static boolean matchesName(String name) {
-        return name != null && ARTWORK.matcher(name).find();
+        return matchesName(DIRECTORY, name);
+    }
+
+    static boolean matchesName(String path, String name) {
+        if (name == null || name.isEmpty()) return false;
+        if (ILLUST_ARTWORK.matcher(name).find()) return true;
+        if (NON_ARTWORK.matcher(name).find() && !PAGE_SUFFIX.matcher(name).find()) return false;
+        Pattern pattern = isDedicatedShaftPath(path) ? DEDICATED_ARTWORK : ROOT_ARTWORK;
+        return pattern.matcher(name).find();
     }
 
     static boolean matchesReady(boolean pending, long size) {
@@ -141,7 +191,8 @@ final class ShaftSession {
     }
 
     boolean accept(long id, String owner, String path, String name, boolean pending, long size) {
-        if (!matchesReady(pending, size) || !matchesOwner(owner) || !matchesPath(path) || !matchesName(name)) {
+        if (!matchesReady(pending, size) || !matchesOwner(owner) || !matchesPath(path)
+                || !matchesName(path, name)) {
             return false;
         }
         // Seed the same set during the initial query without reporting history.

@@ -38,6 +38,9 @@
     <!-- Permissions -->
     <queries>
         <package android:name="ceui.pixiv" />
+        <package android:name="ceui.lisa.pixiv" />
+        <package android:name="ceui.pixiv.pshaft" />
+        <package android:name="ceui.pixiv.shaft" />
     </queries>
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
