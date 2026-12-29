@@ -306,7 +306,7 @@ export function Sorter({ press, theme, folders, close, create, commit, covered }
         ? '松手查看更多'
         : hover.folder
           ? ''
-          : '仅从' + short(theme.name) + '隐藏，原图保留'
+          : '仅从' + short(theme.relativePath) + '隐藏，原图保留'
       : mode === 'drag'
         ? '拖到去处，松手确认'
         : '点选去处，点空白取消'
@@ -332,7 +332,7 @@ export function Sorter({ press, theme, folders, close, create, commit, covered }
               />
               {selection && (
                 <div className="destination">
-                  <span>{theme.name}</span>
+                  <span>{theme.relativePath}</span>
                   <strong>
                     {selection.folder?.name ?? (selection.more ? '查看更多文件夹' : '从此主题隐藏 · 原图保留')}
                   </strong>
@@ -401,7 +401,7 @@ export function Sorter({ press, theme, folders, close, create, commit, covered }
           <div className="sheet">
             <header>
               <img className="mini" ref={pic} src={src(photo)} alt="" />
-              <strong>{slow ? prompt : theme.name}</strong>
+              <strong>{slow ? prompt : theme.relativePath}</strong>
               <button onClick={() => !writing && show('tap')}>返回</button>
             </header>
             <section>

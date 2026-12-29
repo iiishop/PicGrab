@@ -163,12 +163,39 @@ def exercise(page):
     expect(page.locator(".viewer")).to_have_css("background-color", "rgb(0, 0, 0)")
     page.keyboard.press("Escape")
     expect(page.locator(".viewer")).to_have_count(0)
-    page.locator("nav button").last.click()
+    page.get_by_role("button", name="文件夹", exact=True).click()
     expect(page.locator(".folder")).to_have_css("border-radius", "24px")
     expect(page.locator("nav [aria-pressed=true]")).to_have_css(
         "color", "rgb(29, 29, 31)"
     )
-    page.locator("nav button").first.click()
+    page.locator(".folder").click()
+    expect(page.locator(".row")).to_contain_text("Sky")
+    transfer = page.get_by_role("button", name="传输", exact=True)
+    transfer.click()
+    expect(transfer).to_have_attribute("aria-pressed", "true")
+    expect(page.get_by_text("暂无传输任务")).to_be_visible()
+    page.get_by_role("button", name="设置电脑", exact=True).click()
+    field = page.get_by_label("电脑的 Tailscale IPv4 地址")
+    field.fill("192.0.2.1")
+    page.get_by_text("保存设置", exact=True).click()
+    expect(page.get_by_role("alert")).to_contain_text("IPv4")
+    field.fill("100.101.102.103")
+    page.get_by_text("保存设置", exact=True).click()
+    expect(page.get_by_text("电脑未连接")).to_be_visible()
+    page.get_by_text("修改电脑设置").click()
+    field.fill("100.101.102.104")
+    page.evaluate("window.dispatchEvent(new Event('picgrab-back', {cancelable:true}))")
+    expect(page.get_by_text("100.101.102.103")).to_be_visible()
+    page.get_by_role("button", name="文件夹", exact=True).click()
+    expect(page.locator(".row")).to_contain_text("Sky")
+    transfer.click()
+    page.get_by_text("修改电脑设置").click()
+    page.get_by_text("移除地址").click()
+    expect(page.get_by_text("尚未设置电脑")).to_be_visible()
+    page.get_by_text("打开 Tailscale", exact=False).click()
+    expect(page.get_by_role("alert")).to_contain_text("Android")
+    page.keyboard.press("Escape")
+    expect(page.locator(".selector")).to_be_visible()
     page.get_by_role("button", name="设置").click()
     page.get_by_role("button", name="运行扫描诊断").click()
     expect(page.locator(".diag-report")).to_contain_text("MediaStore 可见：13 张")
@@ -200,6 +227,137 @@ def exercise(page):
     expect(page.locator(".sort-light, .departing")).to_have_count(0)
 
 
+def exercise_directories(page):
+    page.goto("http://127.0.0.1:5231")
+    expect(page.locator(".primary")).to_be_visible()
+    page.evaluate("""async () => {
+        const {picGrabStore:store} = await import('/src/native/picgrabPlugin.ts')
+        const paths = ['收藏/角色/甲/立绘','收藏/角色/乙/立绘']
+        await store.importDirectories({paths})
+        await store.importDirectories({paths})
+        window.fixture = store
+    }""")
+    page.locator(".primary").click()
+    page.locator(".selector").click()
+    for branch in ("甲", "乙"):
+        expect(page.get_by_text(f"收藏/角色/{branch}/立绘", exact=True)).to_have_count(1)
+    page.locator(".sheet").get_by_text("取消").click()
+    expect(page.locator(".sheet")).to_have_count(0)
+    page.get_by_role("button", name="文件夹", exact=True).click()
+    page.locator(".folder").click()
+    page.locator(".row").filter(has_text="角色").click()
+    page.locator(".row").filter(has_text="甲").click()
+    expect(page.locator(".directory-path")).to_have_text("收藏/角色/甲")
+    page.get_by_text("设为当前主题并分拣").click()
+    expect(page.locator(".selector")).to_contain_text("收藏/角色/甲")
+    page.evaluate("""() => {
+        const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="500" height="600"/>'
+        for (const mediaId of [71,72]) fixture.simulateSave({
+            mediaId, addedAtMs:Date.now(), width:500, height:600,
+            uri:'data:image/svg+xml,'+encodeURIComponent(svg), displayName:'test'+mediaId
+        })
+    }""")
+    expect(page.locator(".photo")).to_have_count(2)
+    page.context.set_offline(True)
+    for remaining in [1, 0]:
+        page.locator(".photo").first.click()
+        page.locator(".viewer").get_by_text("分拣").click()
+        page.locator(".safe .row").filter(has_text="立绘").click()
+        expect(page.locator(".panel").first.locator(".photo")).to_have_count(remaining)
+        expect(page.locator("aside")).to_contain_text("收藏/角色/甲 / 立绘")
+    page.locator("aside").get_by_text("撤销").click()
+    expect(page.locator(".panel").first.locator(".photo")).to_have_count(1)
+    page.get_by_role("button", name="文件夹", exact=True).click()
+    page.locator(".row").filter(has_text="立绘").click()
+    expect(page.locator(".directory-path")).to_have_text("收藏/角色/甲/立绘")
+    expect(page.locator(".photo:visible")).to_have_count(1)
+    page.locator(".photo:visible").click()
+    expect(page.locator(".viewer")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(page.locator(".viewer")).to_have_count(0)
+    page.get_by_text("＋ 新建文件夹").click()
+    expect(page.locator(".editor")).to_contain_text("收藏/角色/甲/立绘/")
+    page.locator(".editor input").fill("第五层")
+    page.locator(".editor .primary").click()
+    page.locator(".row").filter(has_text="第五层").click()
+    expect(page.locator(".directory-path")).to_have_text("收藏/角色/甲/立绘/第五层")
+    page.keyboard.press("Escape")
+    expect(page.locator(".directory-path")).to_have_text("收藏/角色/甲/立绘")
+    page.close()
+
+
+def exercise_transfer_integration(page):
+    page.goto("http://127.0.0.1:5231")
+    page.locator(".primary").click()
+    page.get_by_role("button", name="传输", exact=True).click()
+    page.get_by_role("button", name="设置电脑", exact=True).click()
+    page.get_by_label("电脑的 Tailscale IPv4 地址").fill("100.101.102.103")
+    page.get_by_label("Windows 共享名").fill("PicGrab")
+    page.get_by_label("共享内根目录（可选）").fill("root")
+    page.get_by_label("Windows 用户名").fill("picgrab")
+    page.get_by_label("Windows 密码").fill("synthetic")
+    page.get_by_text("保存设置", exact=True).click()
+    page.get_by_role("button", name="测试连接并试写", exact=True).click()
+    expect(page.get_by_text("已连接电脑")).to_be_visible()
+    expect(page.locator(".transfer-status")).to_contain_text("picgrab-test.png")
+    page.get_by_role("button", name="导入电脑目录", exact=True).click()
+    expect(page.locator(".transfer-status")).to_contain_text("已导入 6 个新目录")
+    page.get_by_role("button", name="导入电脑目录", exact=True).click()
+    expect(page.locator(".transfer-status")).to_contain_text("未新增重复目录")
+
+    # Offline sort 2 images into 甲/立绘, undo 1 -> strictly 1 waiting job.
+    page.evaluate("""async () => {
+        const {computer} = await import('/src/native/computer.ts')
+        const {picGrabStore:store} = await import('/src/native/picgrabPlugin.ts')
+        computer.__mock.offline = true
+        window.comp = computer
+        const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="500" height="600"/>'
+        for (const mediaId of [81, 82, 83]) store.simulateSave({
+            mediaId, addedAtMs:Date.now(), width:500, height:600,
+            uri:'data:image/svg+xml,'+encodeURIComponent(svg), displayName:'sync_'+mediaId+'.png'
+        })
+    }""")
+    page.get_by_role("button", name="分拣", exact=True).click()
+    page.locator(".selector").click()
+    page.locator(".sheet").get_by_text("收藏/角色/甲", exact=True).click()
+    expect(page.locator(".selector")).to_contain_text("收藏/角色/甲")
+    for remaining in [2, 1]:
+        page.locator(".photo").first.click()
+        page.locator(".viewer").get_by_text("分拣").click()
+        page.locator(".safe .row").filter(has_text="立绘").click()
+        expect(page.locator(".panel").first.locator(".photo")).to_have_count(remaining)
+    page.locator("aside").get_by_text("撤销").click()
+    expect(page.locator(".panel").first.locator(".photo")).to_have_count(2)
+
+    page.get_by_role("button", name="传输", exact=True).click()
+    expect(page.locator(".transfer-job-path")).to_have_text("收藏 / 角色 / 甲 / 立绘")
+    expect(page.locator(".transfer-progress")).to_contain_text("0 / 1 张")
+    page.get_by_role("button", name="立即补传", exact=True).click()
+    expect(page.locator(".transfer-badge")).to_have_text("等待连接")
+
+    # Reconnect and flush -> confirmed 1 / 1.
+    page.evaluate("comp.__mock.offline = false")
+    page.get_by_role("button", name="立即补传", exact=True).click()
+    expect(page.locator(".transfer-progress")).to_contain_text("传输完成")
+    expect(page.locator(".transfer-progress")).to_contain_text("1 / 1 张")
+
+    # Access denied failure -> never reports completion, retry recovers.
+    page.evaluate("comp.__mock.denyWrite = true")
+    page.get_by_role("button", name="分拣", exact=True).click()
+    page.locator(".photo").first.click()
+    page.locator(".viewer").get_by_text("分拣").click()
+    page.locator(".safe .row").filter(has_text="立绘").click()
+    page.get_by_role("button", name="传输", exact=True).click()
+    page.get_by_role("button", name="立即补传", exact=True).click()
+    expect(page.locator(".transfer-job-error")).to_contain_text("拒绝访问")
+    expect(page.locator(".transfer-progress")).not_to_contain_text("传输完成")
+    page.evaluate("comp.__mock.denyWrite = false")
+    page.get_by_role("button", name="重试失败（1）", exact=True).click()
+    expect(page.locator(".transfer-progress")).to_contain_text("传输完成")
+    expect(page.locator(".transfer-progress")).to_contain_text("2 / 2 张")
+    page.close()
+
+
 if __name__ == "__main__":
     server = subprocess.Popen(
         [
@@ -225,6 +383,12 @@ if __name__ == "__main__":
                     is_mobile=True,
                 )
             )
+            exercise_directories(browser.new_page(
+                viewport={"width": 412, "height": 915}, has_touch=True, is_mobile=True,
+            ))
+            exercise_transfer_integration(browser.new_page(
+                viewport={"width": 412, "height": 915}, has_touch=True, is_mobile=True,
+            ))
             browser.close()
     finally:
         server.terminate()

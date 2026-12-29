@@ -1,0 +1,188 @@
+package com.iiishop.picgrab;
+
+import android.content.ContentValues;
+import android.content.Context;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteOpenHelper;
+import java.io.File;
+import java.util.ArrayList;
+import java.util.List;
+
+/** Android SQLite persistence backing TransferEngine in a dedicated no-backup database. */
+final class TransferStore extends SQLiteOpenHelper implements TransferEngine.Store {
+    TransferStore(Context context) {
+        super(context, new File(context.getNoBackupFilesDir(), "transfer_queue.db").getPath(), null, 1);
+    }
+
+    @Override public void onCreate(SQLiteDatabase db) {
+        for (String sql : TransferLedger.SCHEMA) db.execSQL(sql);
+    }
+
+    @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
+        for (String sql : TransferLedger.SCHEMA) db.execSQL(sql);
+    }
+
+    private static TransferEngine.Job readJob(Cursor c) {
+        return new TransferEngine.Job(
+                c.getString(0),
+                c.getLong(1),
+                c.getString(2),
+                c.getString(3),
+                c.isNull(4) ? null : c.getString(4),
+                c.getString(5),
+                c.isNull(6) ? null : c.getString(6),
+                c.getLong(7),
+                c.getString(8),
+                c.getLong(9),
+                c.getLong(10),
+                c.getLong(11),
+                c.getInt(12),
+                c.isNull(13) ? null : c.getString(13),
+                c.isNull(14) ? null : c.getString(14),
+                c.isNull(15) ? null : c.getString(15));
+    }
+
+    private static final String COLUMNS =
+            "job_id,media_id,relative_dir,file_name,stored_uri,source_uri,sha256,size_bytes," +
+            "state,eligible_at_ms,created_at_ms,updated_at_ms,attempts,remote_path,last_error,last_error_code";
+
+    @Override public TransferEngine.Job findByMediaId(long mediaId) {
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT " + COLUMNS + " FROM transfer_jobs WHERE media_id=?",
+                new String[]{Long.toString(mediaId)})) {
+            return c.moveToFirst() ? readJob(c) : null;
+        }
+    }
+
+    @Override public void upsertJob(TransferEngine.Job j) {
+        ContentValues v = new ContentValues();
+        v.put("job_id", j.jobId);
+        v.put("media_id", j.mediaId);
+        v.put("relative_dir", j.relativeDir);
+        v.put("file_name", j.fileName);
+        if (j.storedUri != null) v.put("stored_uri", j.storedUri); else v.putNull("stored_uri");
+        v.put("source_uri", j.sourceUri);
+        if (j.sha256 != null) v.put("sha256", j.sha256); else v.putNull("sha256");
+        v.put("size_bytes", j.sizeBytes);
+        v.put("state", j.state);
+        v.put("eligible_at_ms", j.eligibleAtMs);
+        v.put("created_at_ms", j.createdAtMs);
+        v.put("updated_at_ms", j.updatedAtMs);
+        v.put("attempts", j.attempts);
+        if (j.remotePath != null) v.put("remote_path", j.remotePath); else v.putNull("remote_path");
+        if (j.lastError != null) v.put("last_error", j.lastError); else v.putNull("last_error");
+        if (j.lastErrorCode != null) v.put("last_error_code", j.lastErrorCode); else v.putNull("last_error_code");
+        getWritableDatabase().insertWithOnConflict("transfer_jobs", null, v, SQLiteDatabase.CONFLICT_REPLACE);
+    }
+
+    @Override public int deleteWaitingByMediaId(long mediaId) {
+        return getWritableDatabase().delete(
+                "transfer_jobs", "media_id=? AND state='waiting'", new String[]{Long.toString(mediaId)});
+    }
+
+    @Override public int recoverSending(long nowMs) {
+        ContentValues v = new ContentValues();
+        v.put("state", TransferLedger.STATE_WAITING);
+        v.put("updated_at_ms", nowMs);
+        return getWritableDatabase().update("transfer_jobs", v, "state='sending'", null);
+    }
+
+    @Override public List<TransferEngine.Job> listEligibleWaiting(long nowMs) {
+        List<TransferEngine.Job> out = new ArrayList<>();
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT " + COLUMNS + " FROM transfer_jobs WHERE state='waiting' AND eligible_at_ms<=? " +
+                "ORDER BY created_at_ms ASC, media_id ASC",
+                new String[]{Long.toString(nowMs)})) {
+            while (c.moveToNext()) out.add(readJob(c));
+        }
+        return out;
+    }
+
+    @Override public void updateHashAndSize(String jobId, String sha256, long sizeBytes, long nowMs) {
+        ContentValues v = new ContentValues();
+        v.put("sha256", sha256);
+        v.put("size_bytes", sizeBytes);
+        v.put("updated_at_ms", nowMs);
+        getWritableDatabase().update("transfer_jobs", v, "job_id=?", new String[]{jobId});
+    }
+
+    @Override public void markSending(String jobId, long nowMs) {
+        getWritableDatabase().execSQL(
+                "UPDATE transfer_jobs SET state='sending',attempts=attempts+1,updated_at_ms=? WHERE job_id=?",
+                new Object[]{nowMs, jobId});
+    }
+
+    @Override public void markSaved(String jobId, String remotePath, long nowMs) {
+        ContentValues v = new ContentValues();
+        v.put("state", TransferLedger.STATE_SAVED);
+        v.put("remote_path", remotePath);
+        v.putNull("last_error");
+        v.putNull("last_error_code");
+        v.put("updated_at_ms", nowMs);
+        getWritableDatabase().update("transfer_jobs", v, "job_id=?", new String[]{jobId});
+    }
+
+    @Override public void markWaitingOffline(String jobId, String errorMessage, String errorCode, long nowMs) {
+        ContentValues v = new ContentValues();
+        v.put("state", TransferLedger.STATE_WAITING);
+        v.put("last_error", errorMessage);
+        v.put("last_error_code", errorCode);
+        v.put("updated_at_ms", nowMs);
+        getWritableDatabase().update("transfer_jobs", v, "job_id=?", new String[]{jobId});
+    }
+
+    @Override public void markFailed(String jobId, String errorMessage, String errorCode, long nowMs) {
+        ContentValues v = new ContentValues();
+        v.put("state", TransferLedger.STATE_FAILED);
+        v.put("last_error", errorMessage);
+        v.put("last_error_code", errorCode);
+        v.put("updated_at_ms", nowMs);
+        getWritableDatabase().update("transfer_jobs", v, "job_id=?", new String[]{jobId});
+    }
+
+    @Override public int retryFailed(long nowMs) {
+        ContentValues v = new ContentValues();
+        v.put("state", TransferLedger.STATE_WAITING);
+        v.put("eligible_at_ms", nowMs);
+        v.putNull("last_error");
+        v.putNull("last_error_code");
+        v.put("updated_at_ms", nowMs);
+        return getWritableDatabase().update("transfer_jobs", v, "state='failed'", null);
+    }
+
+    @Override public int pauseWaitingForTargetChange(long nowMs) {
+        ContentValues v = new ContentValues();
+        v.put("state", TransferLedger.STATE_FAILED);
+        v.put("last_error", "电脑目标已更换，请确认后手动重试");
+        v.put("last_error_code", "TARGET_CHANGED");
+        v.put("updated_at_ms", nowMs);
+        return getWritableDatabase().update("transfer_jobs", v, "state IN ('waiting','sending')", null);
+    }
+
+    @Override public TransferEngine.Snapshot snapshot(int itemLimit) {
+        int waiting = 0, sending = 0, saved = 0, failed = 0;
+        Long nextEligible = null;
+        List<TransferEngine.Job> items = new ArrayList<>();
+        SQLiteDatabase db = getReadableDatabase();
+        try (Cursor c = db.rawQuery("SELECT state, COUNT(*) FROM transfer_jobs GROUP BY state", null)) {
+            while (c.moveToNext()) {
+                String st = c.getString(0);
+                int cnt = c.getInt(1);
+                if (TransferLedger.STATE_WAITING.equals(st)) waiting = cnt;
+                else if (TransferLedger.STATE_SENDING.equals(st)) sending = cnt;
+                else if (TransferLedger.STATE_SAVED.equals(st)) saved = cnt;
+                else if (TransferLedger.STATE_FAILED.equals(st)) failed = cnt;
+            }
+        }
+        try (Cursor c = db.rawQuery("SELECT MIN(eligible_at_ms) FROM transfer_jobs WHERE state='waiting'", null)) {
+            if (c.moveToFirst() && !c.isNull(0)) nextEligible = c.getLong(0);
+        }
+        try (Cursor c = db.rawQuery(
+                "SELECT " + COLUMNS + " FROM transfer_jobs ORDER BY updated_at_ms DESC, media_id DESC LIMIT ?",
+                new String[]{Integer.toString(itemLimit)})) {
+            while (c.moveToNext()) items.add(readJob(c));
+        }
+        return new TransferEngine.Snapshot(waiting, sending, saved, failed, nextEligible, items);
+    }
+}

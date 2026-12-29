@@ -12,17 +12,24 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.function.LongConsumer;
 
 final class Archives {
     private static final String ROOT = "Pictures/PicGrab/";
     private final ContentResolver resolver;
     private final String owner;
     private final PhotoStore store;
+    private final LongConsumer onUndoRecovered;
 
     Archives(Context context, PhotoStore store) {
+        this(context, store, null);
+    }
+
+    Archives(Context context, PhotoStore store, LongConsumer onUndoRecovered) {
         resolver = context.getContentResolver();
         owner = context.getPackageName();
         this.store = store;
+        this.onUndoRecovered = onUndoRecovered;
     }
 
     private Cursor query(Uri uri, String[] columns, String where, String... args) throws IOException {
@@ -58,8 +65,15 @@ final class Archives {
         try (Cursor c = store.db().rawQuery("SELECT media_id,uri,undo FROM transfers", null)) {
             while (c.moveToNext()) {
                 String id = c.getString(0);
+                boolean undo = c.getInt(2) == 1;
+                if (undo && onUndoRecovered != null) {
+                    try {
+                        onUndoRecovered.accept(Long.parseLong(id));
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
                 deleteOwn(Uri.parse(c.getString(1)));
-                finish(id, c.getInt(2) == 1 ? Ledger.UNASSIGN : null, id);
+                finish(id, undo ? Ledger.UNASSIGN : null, id);
             }
         }
     }
@@ -95,9 +109,7 @@ final class Archives {
             if (folder.equals(photo.optString("assignedSubfolderId"))) return;
             throw new IllegalArgumentException("图片已归档");
         }
-        JSObject names = store.one("SELECT t.name AS theme,s.name AS folder FROM subfolders s " +
-                "JOIN themes t ON s.theme_id=t.id WHERE s.id=?", folder);
-        String path = ROOT + names.optString("theme") + "/" + names.optString("folder") + "/";
+        String path = ROOT + store.relativePath(folder) + "/";
         Uri source = Uri.parse(photo.optString("uri"));
         ContentValues values = new ContentValues();
         values.put(Media.RELATIVE_PATH, path);

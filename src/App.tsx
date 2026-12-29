@@ -5,6 +5,8 @@ import { Create, TimeForm, type Creation } from './Forms'
 import { Folders, type Path } from './Folders'
 import { Gallery, Preview, src, type Source, type Press } from './Gallery'
 import { picGrabStore as store, type Subfolder, type Theme, type PicGrabPhoto } from './native/picgrabPlugin'
+import type { ComputerDraft } from './native/computer'
+import { Transfer } from './Transfer'
 import { Sorter } from './Sorter'
 import { useLibrary, reason } from './useLibrary'
 
@@ -12,7 +14,10 @@ type Receipt = { id: number; photo: PicGrabPhoto; theme: Theme; folder?: Subfold
 let sequence = 0
 
 export default function App() {
-  const [tab, switchTab] = useState(false)
+  const [tab, switchTab] = useState<'inbox' | 'folders' | 'transfer'>('inbox')
+  const inbox = tab === 'inbox'
+  const [computerDraft, setComputerDraft] = useState<ComputerDraft>()
+  const [savingComputer, setSavingComputer] = useState(false)
   const [path, go] = useState<Path>()
   const [source, preview] = useState<Source>()
   const [press, sort] = useState<Press>()
@@ -26,7 +31,7 @@ export default function App() {
   const reduced = useReducedMotion()
   const feed = useRef<HTMLElement>(null)
   const [reading, read] = useState(false)
-  const lib = useLibrary(!!source || !!press || !!creation, reading || tab)
+  const lib = useLibrary(!!source || !!press || !!creation, reading || !inbox)
   const { state, ready, stopped, busy, run, refresh } = lib
   const theme = state?.themes.find((t) => t.id === state.activeThemeId)
   const modal = !!(source || press || creation || settings || sheet)
@@ -71,14 +76,15 @@ export default function App() {
   useEffect(() => {
     function back(e: Event) {
       if ((e instanceof KeyboardEvent && e.key !== 'Escape') || (press && !creation)) return
-      if (busy) e.preventDefault()
+      if (busy || (tab === 'transfer' && savingComputer)) e.preventDefault()
       else if (creation) create(undefined)
       else if (source) preview(undefined)
       else if (settings) configure(false)
       else if (sheet) pick(false)
       else if (all) expand(false)
-      else if (tab && path) go(path.folder ? { theme: path.theme } : undefined)
-      else if (tab) switchTab(false)
+      else if (tab === 'transfer' && computerDraft !== undefined) setComputerDraft(undefined)
+      else if (tab === 'folders' && path) go(path.parent)
+      else if (!inbox) switchTab('inbox')
       else return
       e.preventDefault()
     }
@@ -158,7 +164,7 @@ export default function App() {
           opener.current = event.target
         }}
         className={
-          records.length || incoming || message || tab || !state.photos.length ? 'neutral-tabs' : undefined
+          records.length || incoming || message || !inbox || !state.photos.length ? 'neutral-tabs' : undefined
         }
       >
         {lib.error && (
@@ -171,13 +177,13 @@ export default function App() {
             role="alert"
             onClick={() => {
               warn('')
-              if (press === undefined && !tab) void run(refresh)
+              if (press === undefined && inbox) void run(refresh)
             }}
           >
             {problem} · 重新选择 ×
           </button>
         )}
-        <div className="panel" hidden={tab}>
+        <div className="panel" hidden={!inbox}>
           <header>
             <button
               aria-haspopup="dialog"
@@ -185,7 +191,7 @@ export default function App() {
               className="selector"
               onClick={() => pick(true)}
             >
-              <span>{theme?.name ?? (state.themes.length ? '选择主题' : '新建主题')}</span>
+              <span>{theme?.relativePath ?? (state.themes.length ? '选择主题' : '新建主题')}</span>
               <i style={{ transform: sheet ? 'rotate(180deg)' : 'none' }} aria-hidden="true">
                 <svg width="12" height="8" viewBox="0 0 12 8">
                   <path
@@ -247,18 +253,43 @@ export default function App() {
             </button>
           )}
         </div>
-        <div className="panel" hidden={!tab}>
+        <div className="panel" hidden={tab !== 'folders'}>
           <Folders
             lib={lib}
             path={path}
             go={go}
             create={create}
             preview={preview}
-            inbox={() => switchTab(false)}
+            inbox={() => switchTab('inbox')}
+          />
+        </div>
+        <div className="panel" hidden={tab !== 'transfer'}>
+          <Transfer
+            active={tab === 'transfer'}
+            draft={computerDraft}
+            setDraft={setComputerDraft}
+            saving={savingComputer}
+            setSaving={setSavingComputer}
+            onImportDirectories={async (paths) => {
+              let added = 0
+              let err: string | undefined
+              await run(
+                async () => {
+                  const res = await store.importDirectories({ paths })
+                  added = res.addedCount
+                  await refresh()
+                },
+                (msg) => {
+                  err = typeof msg === 'string' ? msg : '导入失败'
+                },
+              )
+              if (err) throw new Error(err)
+              return added
+            }}
           />
         </div>
         <nav aria-label="主导航">
-          <button aria-pressed={!tab} onClick={() => switchTab(false)}>
+          <button aria-pressed={inbox} onClick={() => switchTab('inbox')}>
             <svg
               aria-hidden="true"
               width="22"
@@ -275,7 +306,7 @@ export default function App() {
             </svg>
             分拣
           </button>
-          <button aria-pressed={tab} onClick={() => switchTab(true)}>
+          <button aria-pressed={tab === 'folders'} onClick={() => switchTab('folders')}>
             <svg
               aria-hidden="true"
               width="22"
@@ -285,10 +316,29 @@ export default function App() {
               stroke="currentColor"
               strokeWidth="1.7"
             >
-              <path d="M2 7Q2 4 5 4H9L12 7H19Q22 7 22 10V17Q22 20 19 20H5Q2 20 2 17Z" />
+              <path
+                className="folder-body"
+                d="M2 7Q2 4 5 4H9L12 7H19Q22 7 22 10V17Q22 20 19 20H5Q2 20 2 17Z"
+              />
               <path d="M2 10H22" />
             </svg>
             文件夹
+          </button>
+          <button aria-pressed={tab === 'transfer'} onClick={() => switchTab('transfer')}>
+            <svg
+              aria-hidden="true"
+              width="22"
+              height="22"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.7"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M7 20V4L2.5 8.5M7 4l4.5 4.5M17 4v16l-4.5-4.5M17 20l4.5-4.5" />
+            </svg>
+            传输
           </button>
         </nav>
         {!modal && records.length > 0 && (
@@ -298,8 +348,8 @@ export default function App() {
                 <img src={src(r.photo)} alt="" />
                 <span>
                   {r.folder
-                    ? '已归档到' + r.theme.name + ' / ' + r.folder.name
-                    : '已从' + r.theme.name + '隐藏'}
+                    ? '已归档到' + r.theme.relativePath + ' / ' + r.folder.name
+                    : '已从' + r.theme.relativePath + '隐藏'}
                 </span>
                 {!i && records.length > 1 && (
                   <button onClick={() => expand(!all)}>{records.length} 笔</button>
@@ -375,7 +425,7 @@ export default function App() {
                       }, warn)
                     }
                   >
-                    {t.name}
+                    {t.relativePath}
                     {theme?.id === t.id && ' ✓'}
                   </button>
                 ))}
@@ -383,7 +433,7 @@ export default function App() {
               <button
                 className="add primary"
                 disabled={busy}
-                onClick={() => create({ siblings: state.themes, select: true })}
+                onClick={() => create({ siblings: state.themes.filter((t) => t.parentId === null), select: true })}
               >
                 ＋ 新建主题
               </button>
@@ -396,7 +446,7 @@ export default function App() {
             source={source}
             close={() => preview(undefined)}
             sort={
-              tab
+              !inbox
                 ? undefined
                 : (p) => {
                     preview(undefined)

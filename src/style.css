@@ -238,7 +238,7 @@ nav {
   gap: 0;
 }
 nav button {
-  width: 50%;
+  flex: 1;
   color: var(--muted);
   font-size: 12px;
   display: grid;
@@ -761,6 +761,10 @@ header button:first-child:not(.selector) {
 nav [aria-pressed='true'] svg rect {
   fill: currentColor;
 }
-nav button:last-child[aria-pressed='true'] svg path:first-child {
+nav [aria-pressed='true'] svg .folder-body {
   fill: currentColor;
+}
+
+.directory-path {
+  overflow-wrap: anywhere;
 }

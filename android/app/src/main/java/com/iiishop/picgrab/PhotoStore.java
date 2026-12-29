@@ -37,7 +37,7 @@ final class PhotoStore extends SQLiteOpenHelper {
     private final ContentResolver resolver;
 
     PhotoStore(Context context) {
-        super(context, new java.io.File(context.getNoBackupFilesDir(), "picgrab.db").getPath(), null, 1);
+        super(context, new java.io.File(context.getNoBackupFilesDir(), "picgrab.db").getPath(), null, 2);
         appContext = context.getApplicationContext();
         resolver = context.getContentResolver();
     }
@@ -45,9 +45,11 @@ final class PhotoStore extends SQLiteOpenHelper {
     @Override public void onConfigure(SQLiteDatabase db) { db.setForeignKeyConstraintsEnabled(true); }
     @Override public void onCreate(SQLiteDatabase db) {
         for (String sql : Ledger.SCHEMA) db.execSQL(sql);
+        onUpgrade(db, 1, 2);
     }
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        throw new IllegalStateException("数据库版本不兼容");
+        if (oldVersion != 1 || newVersion != 2) throw new IllegalStateException("数据库版本不兼容");
+        for (String sql : Ledger.DIRECTORY_V2) db.execSQL(sql);
     }
 
     SQLiteDatabase db() { return getWritableDatabase(); }
@@ -84,7 +86,7 @@ final class PhotoStore extends SQLiteOpenHelper {
     }
 
     JSArray themes() {
-        return list("SELECT id,name,created_at_ms AS createdAtMs FROM themes ORDER BY created_at_ms DESC,id DESC");
+        return list(Ledger.THEMES + "ORDER BY t.created_at_ms DESC,t.id DESC");
     }
 
     JSObject state(boolean watching) {
@@ -102,9 +104,43 @@ final class PhotoStore extends SQLiteOpenHelper {
         if (parent != null) values.put("theme_id", parent);
         String table = parent == null ? "themes" : "subfolders";
         long id = db().insertOrThrow(table, null, values);
-        String extra = parent == null ? "" : ",theme_id AS themeId";
-        return one("SELECT id,name,created_at_ms AS createdAtMs" + extra + " FROM " + table + " WHERE id=?",
+        if (parent == null) return one(Ledger.THEMES + "WHERE t.id=?", Long.toString(id));
+        return one("SELECT id,name,created_at_ms AS createdAtMs,theme_id AS themeId FROM subfolders WHERE id=?",
                 Long.toString(id));
+    }
+
+    String relativePath(String subfolderId) {
+        return one(Ledger.PATH, subfolderId).optString("relativePath");
+    }
+
+    int importDirectories(org.json.JSONArray paths) {
+        if (paths == null) throw new IllegalArgumentException("缺少目录列表");
+        SQLiteDatabase db = db();
+        db.beginTransaction();
+        try {
+            Map<String, String> ids = new HashMap<>();
+            try (Cursor rows = db.rawQuery("SELECT name_key,id FROM themes", null)) {
+                while (rows.moveToNext()) ids.put(rows.getString(0), rows.getString(1));
+            }
+            int before = ids.size();
+            for (int i = 0; i < paths.length(); i++) {
+                Object path = paths.opt(i);
+                if (!(path instanceof String)) throw new IllegalArgumentException("目录格式无效");
+                String parent = null, key = "";
+                for (String part : Ledger.segments((String) path)) {
+                    key += (parent == null ? "" : "/") + part.toLowerCase(Locale.ROOT);
+                    if (!ids.containsKey(key)) {
+                        create(parent, part);
+                        ids.put(key, one("SELECT id FROM themes WHERE name_key=?", key).optString("id"));
+                    }
+                    parent = ids.get(key);
+                }
+            }
+            db.setTransactionSuccessful();
+            return ids.size() - before;
+        } finally {
+            db.endTransaction();
+        }
     }
 
     int apply(Scan window, List<JSObject> events) {

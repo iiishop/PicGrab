@@ -86,6 +86,27 @@ public class LedgerTest {
         assertEquals(1, first(Ledger.INBOX,2));
     }
 
+    @Test public void upgradePreservesLegacyIdsAndRegistersEveryNewChild() throws Exception {
+        execute("PRAGMA foreign_keys=ON");
+        execute("INSERT INTO themes VALUES(7,'收藏','收藏',1)");
+        execute("INSERT INTO subfolders VALUES(7,7,'角色','角色',2)");
+        discover();
+        execute(Ledger.ASSIGN,7,"copy",1);
+        for (String sql : Ledger.DIRECTORY_V2) execute(sql);
+        assertEquals(1, first(Ledger.ARCHIVED,7));
+        int parent = first(Ledger.THEMES + "WHERE t.subfolder_id=?",7);
+        assertTrue(parent > 7);
+        execute("INSERT INTO subfolders VALUES(8,?,'甲','甲',3)",parent);
+        int theme = first(Ledger.THEMES + "WHERE t.subfolder_id=?",8);
+        execute("INSERT INTO subfolders VALUES(9,?,'立绘','立绘',4)",theme);
+        assertEquals(9, first(Ledger.FOLDERS,theme));
+        try (Statement s = db.createStatement();
+             ResultSet rows = s.executeQuery(Ledger.PATH.replace("?", "9"))) {
+            assertTrue(rows.next());
+            assertEquals("收藏/角色/甲/立绘", rows.getString(1));
+        }
+    }
+
     @Test public void pathSafety() {
         assertEquals("青", Ledger.name(" 青 "));
         for (String name : new String[]{" ", ".", "..", "a..b", "a/b", "a\\b", "a:b"})

@@ -1,0 +1,58 @@
+package com.iiishop.picgrab;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/** Pure SQL schema, normalization, and status constants for the persistent transfer queue. */
+final class TransferLedger {
+    static final String STATE_WAITING = "waiting";
+    static final String STATE_SENDING = "sending";
+    static final String STATE_SAVED = "saved";
+    static final String STATE_FAILED = "failed";
+
+    static final long DEFAULT_UNDO_HOLD_MS = 3500L;
+
+    static final String[] SCHEMA = {
+        "CREATE TABLE IF NOT EXISTS transfer_jobs(" +
+            "job_id TEXT PRIMARY KEY," +
+            "media_id INTEGER NOT NULL UNIQUE," +
+            "relative_dir TEXT NOT NULL," +
+            "file_name TEXT NOT NULL," +
+            "stored_uri TEXT," +
+            "source_uri TEXT NOT NULL," +
+            "sha256 TEXT," +
+            "size_bytes INTEGER NOT NULL DEFAULT 0," +
+            "state TEXT NOT NULL CHECK(state IN ('waiting','sending','saved','failed'))," +
+            "eligible_at_ms INTEGER NOT NULL," +
+            "created_at_ms INTEGER NOT NULL," +
+            "updated_at_ms INTEGER NOT NULL," +
+            "attempts INTEGER NOT NULL DEFAULT 0," +
+            "remote_path TEXT," +
+            "last_error TEXT," +
+            "last_error_code TEXT" +
+        ")",
+        "CREATE INDEX IF NOT EXISTS by_transfer_state ON transfer_jobs(state, eligible_at_ms, created_at_ms)"
+    };
+
+    static String normalizeRelativeDir(String raw) {
+        if (raw == null) throw new IllegalArgumentException("目标目录为空");
+        String cleaned = raw.trim().replace('\\', '/');
+        while (cleaned.startsWith("/")) cleaned = cleaned.substring(1);
+        while (cleaned.endsWith("/")) cleaned = cleaned.substring(0, cleaned.length() - 1);
+        if (cleaned.isEmpty()) throw new IllegalArgumentException("目标目录为空");
+        String[] parts = cleaned.split("/");
+        List<String> valid = new ArrayList<>(parts.length);
+        for (String part : parts) {
+            if (part.isEmpty()) throw new IllegalArgumentException("目标目录格式无效");
+            valid.add(Ledger.name(part));
+        }
+        return String.join("/", valid);
+    }
+
+    static String normalizeFileName(String raw, long mediaId) {
+        String base = raw == null ? "" : raw.trim();
+        String safe = base.replaceAll("[\\p{Cc}/\\\\:*?\"<>|]", "_").replaceFirst("^\\.+", "_");
+        if (safe.isEmpty() || safe.equals("_")) safe = "Shaft_" + mediaId + ".jpg";
+        return safe;
+    }
+}
