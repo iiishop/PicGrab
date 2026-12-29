@@ -41,18 +41,14 @@ export interface PicGrabStore {
   addListener(event: 'watchFailed', listener: () => void): Promise<PluginListenerHandle>
 }
 
-// Keep a single registration while the first-generation UI still calls start/stop.
-export const watcher = registerPlugin<PicGrabStore & {
-  start(): Promise<void>
-  stop(): Promise<void>
-}>('ShaftWatcher')
+const watcher = registerPlugin<PicGrabStore>('ShaftWatcher')
 
 function minute(ms: number) {
   if (!Number.isSafeInteger(ms) || ms < 0) throw new Error('初始时间无效')
   return ms - ms % 60000
 }
 
-function directory(raw: string, siblings: Theme[]) {
+export function directory(raw: string, siblings: Theme[]) {
   const name = raw.trim()
   if (!name || /^\.|\.$|\.\.|[\p{Cc}\\/:*?"<>|]/u.test(name) || new TextEncoder().encode(name).length > 255)
     throw new Error('目录名称无效')

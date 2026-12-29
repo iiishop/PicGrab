@@ -11,5 +11,12 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(ShaftWatcherPlugin.class);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
+        getOnBackPressedDispatcher().addCallback(this, new androidx.activity.OnBackPressedCallback(true) {
+            @Override public void handleOnBackPressed() {
+                bridge.getWebView().evaluateJavascript(
+                    "window.dispatchEvent(new Event('picgrab-back',{cancelable:true}))",
+                    result -> { if (!"false".equals(result)) moveTaskToBack(true); });
+            }
+        });
     }
 }

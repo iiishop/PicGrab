@@ -1,36 +1,214 @@
 import { Capacitor } from '@capacitor/core'
 import { motion, useReducedMotion } from 'motion/react'
-import { memo, useState } from 'react'
-import { distribute, type Photo } from './layout'
+import { useLayoutEffect, useRef, useState, type PointerEvent } from 'react'
+import { distribute } from './layout'
+import type { PicGrabPhoto as Photo } from './native/picgrabPlugin'
+import { distance, type Point } from './targets'
 
-const Print = memo(function Print({ photo, number, ratio }: ReturnType<typeof distribute>[number][number]) {
-  const reduced = useReducedMotion()
-  const [failed, setFailed] = useState(false)
-  return (
-    <motion.figure
-      initial={reduced ? false : { opacity: 0, y: 10, rotate: number % 2 ? -3 : 3, scale: 0.96 }}
-      animate={{ opacity: 1, y: 0, rotate: 0, scale: 1 }}
-      transition={{ type: 'spring', stiffness: 260, damping: 26, delay: reduced ? 0 : ((number - 1) % 4) * 0.04 }}
-    >
-      <div className="paper">
-        <div className="frame" style={{ aspectRatio: 1 / ratio }}>
-          {failed ? <span>图片无法读取</span> :
-            <img src={Capacitor.convertFileSrc(photo.uri)} alt={`Shaft 新图 ${number}`}
-              loading="lazy" decoding="async" onError={() => setFailed(true)} />}
-        </div>
-      </div>
-    </motion.figure>
+export function src(p: Photo) {
+  return Capacitor.convertFileSrc(p.storedUri ?? p.uri)
+}
+export type Source = { photo: Photo; node: HTMLElement }
+export type Press = Source & { start: Point; id: number }
+export const point = (e: { clientX: number; clientY: number }) => ({ x: e.clientX, y: e.clientY })
+export function center(node: Element) {
+  const r = node.getBoundingClientRect()
+  return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
+}
+export function Picture({ photo }: { photo: Photo }) {
+  const [bad, set] = useState(false)
+  return bad ? (
+    <span>图片无法读取</span>
+  ) : (
+    <img
+      draggable={false}
+      src={src(photo)}
+      loading="lazy"
+      alt={photo.displayName}
+      onError={() => set(true)}
+    />
   )
-})
+}
 
-export function Gallery({ photos }: { photos: Photo[] }) {
+type Props = {
+  photos: Photo[]
+  preview: (s: Source) => void
+  press?: (p: Press) => void
+  origin?: Point
+  hiddenId?: number
+}
+export function Gallery({ photos, preview, press, origin, hiddenId }: Props) {
+  const reduced = useReducedMotion()
+  const [columns] = useState(() => new Map<number, number>())
+  const [first] = useState(() => new Set(photos.slice(0, 4).map((p) => p.mediaId)))
+
+  const cancel = useRef(() => {})
+  const tapping = useRef(false)
+  const pinned = new Map<Photo, number>()
+  for (const p of photos) if (columns.has(p.mediaId)) pinned.set(p, columns.get(p.mediaId)!)
+  const items = distribute(photos, pinned)
+  useLayoutEffect(() => {
+    items.forEach((col, i) => col.forEach(({ photo }) => columns.set(photo.mediaId, i)))
+    first.clear()
+  }, [photos])
+  useLayoutEffect(() => () => cancel.current(), [])
+  function begin(e: PointerEvent<HTMLButtonElement>, photo: Photo) {
+    if (!e.isPrimary || e.button !== 0) return
+    cancel.current()
+    tapping.current = true
+    const start = point(e),
+      node = e.currentTarget,
+      id = e.pointerId
+    function move(event: globalThis.PointerEvent) {
+      if (event.pointerId === id && distance(point(event), start) >= 8) abort()
+    }
+    function finish() {
+      window.clearTimeout(timer)
+      window.removeEventListener('pointermove', move, true)
+      window.removeEventListener('pointerup', finish, true)
+      window.removeEventListener('pointercancel', abort, true)
+      window.removeEventListener('pointerdown', abort, true)
+      window.removeEventListener('scroll', abort, true)
+      window.removeEventListener('blur', abort)
+      window.removeEventListener('resize', abort)
+    }
+    function abort() {
+      finish()
+      tapping.current = false
+    }
+    const timer = press
+      ? window.setTimeout(() => {
+          abort()
+          if (!node.isConnected || document.hidden || node.closest('[inert],[hidden]')) return
+          node.setPointerCapture(id)
+          // Android can retarget the synthesized click to a newly mounted portal.
+          const suppress = (event: MouseEvent) => {
+            if (event.detail) {
+              event.preventDefault()
+              event.stopImmediatePropagation()
+            }
+            clear()
+          }
+          function clear() {
+            window.removeEventListener('click', suppress, true)
+            window.removeEventListener('pointerdown', clear, true)
+          }
+          window.addEventListener('click', suppress, true)
+          window.addEventListener('pointerdown', clear, true)
+          press({ photo, node, start, id })
+        }, 250)
+      : undefined
+    cancel.current = abort
+    window.addEventListener('pointermove', move, true)
+    window.addEventListener('pointerup', finish, true)
+    window.addEventListener('pointercancel', abort, true)
+    window.addEventListener('pointerdown', abort, true)
+    window.addEventListener('scroll', abort, true)
+    window.addEventListener('blur', abort)
+    window.addEventListener('resize', abort)
+  }
   return (
-    <section className="gallery" aria-label="本次收到的图片">
-      {distribute(photos).map((column, index) => (
+    <section className="gallery">
+      {items.map((col, index) => (
         <div key={index}>
-          {column.map(item => <Print key={item.photo.uri} {...item} />)}
+          {col.map(({ photo, ratio, number }) => {
+            const intro = !reduced && first.has(photo.mediaId)
+            return (
+              <motion.figure
+                key={photo.mediaId}
+                layout={reduced ? false : 'position'}
+                layoutDependency={photos}
+                initial={
+                  intro
+                    ? origin
+                      ? { opacity: 0, y: origin.y - 160, scale: 0.85 }
+                      : { opacity: 0, y: 10, rotate: number % 2 ? -3 : 3, scale: 0.96 }
+                    : { opacity: 0 }
+                }
+                animate={{ opacity: 1, y: 0, rotate: 0, scale: 1 }}
+                transition={{
+                  ...(intro
+                    ? origin
+                      ? { duration: 0.18, delay: (number - 1) * 0.03 }
+                      : { type: 'spring', stiffness: 260, damping: 26, delay: (number - 1) * 0.04 }
+                    : { duration: reduced ? 0.1 : 0.16 }),
+                  layout: { duration: 0.18, ease: [0.23, 1, 0.32, 1] },
+                }}
+                className={hiddenId === photo.mediaId ? 'placeholder' : undefined}
+              >
+                <button
+                  className="paper"
+                  onContextMenu={(e) => e.preventDefault()}
+                  onPointerDown={(e) => begin(e, photo)}
+                  onClick={(e) => {
+                    if (!e.detail || tapping.current) preview({ photo, node: e.currentTarget })
+                  }}
+                >
+                  <div className="frame" style={{ aspectRatio: 1 / ratio }}>
+                    <Picture photo={photo} />
+                  </div>
+                </button>
+              </motion.figure>
+            )
+          })}
         </div>
       ))}
     </section>
+  )
+}
+
+export function Preview({
+  source,
+  close,
+  sort,
+}: {
+  source: Source
+  close: () => void
+  sort?: (p: Press) => void
+}) {
+  const reduced = useReducedMotion()
+  const [tools, toggle] = useState(true)
+  const { photo, node } = source,
+    r = node.getBoundingClientRect(),
+    c = center(node)
+  const scale = Math.min(innerWidth / (photo.width || 1), innerHeight / (photo.height || 1))
+  const small =
+    reduced || !node.isConnected
+      ? { opacity: 0 }
+      : {
+          x: c.x - innerWidth / 2,
+          y: c.y - innerHeight / 2,
+          scale: (r.width * 0.94) / ((photo.width || 1) * scale),
+        }
+  return (
+    <motion.div
+      className="viewer"
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: reduced ? 0.1 : 0.18 }}
+    >
+      <motion.div
+        className="full"
+        initial={small}
+        animate={{ opacity: 1, x: 0, y: 0, scale: 1 }}
+        exit={{ ...small, transition: { duration: reduced ? 0.1 : 0.18 } }}
+        transition={{ duration: reduced ? 0.1 : 0.22, ease: [0.23, 1, 0.32, 1] }}
+        drag={reduced ? false : 'y'}
+        dragConstraints={{ top: 0, bottom: 0 }}
+        dragElastic={{ top: 0, bottom: 1 }}
+        dragMomentum={false}
+        onDragEnd={(_, info) => {
+          if (info.offset.y > 90) close()
+        }}
+        onTap={() => toggle(!tools)}
+      >
+        <Picture photo={photo} />
+      </motion.div>
+      <header style={{ opacity: +tools }} inert={!tools}>
+        <button onClick={close}>关闭</button>
+        {sort && <button onClick={() => sort({ ...source, start: center(node), id: -1 })}>分拣</button>}
+      </header>
+    </motion.div>
   )
 }
