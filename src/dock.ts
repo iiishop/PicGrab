@@ -35,12 +35,16 @@ export function dock(
     frame = 0,
     last = 0
   let armed = false
+  let readyAt: Point | undefined
+  let approaching = false
+  let lastMove = 0
   const pic = root.querySelector<HTMLElement>('.mini')!
   const shift = Math.min(0, g.pivot - 90 - pic.offsetLeft - pic.offsetWidth / 2)
   let ordinary: Target | undefined
 
   function updateHit() {
     // A stationary finger over the original trigger must never inherit a passing row.
+    if (open && progress > 0.78) readyAt ??= finger
     const next = open && progress > 0.78 && armed ? dockHit(g, finger, offset, index) : -1
     if (next !== index) {
       index = next
@@ -137,8 +141,20 @@ export function dock(
       else if (!open && ((selected === hub && distance(p, hub) <= 36) || (progress > 0.2 && nearPivot))) {
         open = true
         armed = false
+        readyAt = undefined
+        approaching = true
+        lastMove = performance.now()
       }
-      if (open && !nearPivot && distance(hub, p) > 38) armed = true
+      if (open && !armed && !nearPivot) {
+        // Instant expansion can finish while the finger is still entering the trigger.
+        // A pause or reversal ends that approach, even inside the old trigger.
+        const radius = distance(hub, p)
+        const now = performance.now()
+        if (now - lastMove > 100 || (readyAt && radius > distance(hub, readyAt))) approaching = false
+        lastMove = now
+        if (approaching && readyAt) readyAt = p
+        armed = radius > 38 || (!!readyAt && distance(readyAt, p) >= 8)
+      }
       ordinary = open || selected === hub ? undefined : selected
       updateHit()
       schedule()

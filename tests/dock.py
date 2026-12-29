@@ -84,8 +84,28 @@ def exercise(page, reduced=False):
             mode = "reduced" if reduced else "default"
             page.screenshot(path=Path(sys.argv[1]) / f"dock-{mode}.png")
 
-    if reduced:
+    def middle_row():
         load(7)
+        start(7)
+        pause(500)
+        expect(hit).to_have_count(0)
+        finish()
+        expect(page.locator(".photo")).to_have_count(8)
+        for x in (320, 370, 374):
+            start(7)
+            move(300, 380, 6)
+            pause(500)
+            move(x, 380, 8)
+            check_row("夏日", 380)
+            finish()
+            expect(page.locator(".photo")).to_have_count(7)
+            expect(page.locator("aside")).to_contain_text("夏日")
+            # Undo also resets the frequency order for the next coordinate.
+            page.locator("aside").get_by_text("撤销").click()
+            expect(page.locator(".photo")).to_have_count(8)
+
+    if reduced:
+        middle_row()
         start(7)
         expect(page.locator(".dock-shade")).to_have_css("opacity", "1")
         for y, name in [(320, "云间"), (200, "星海"), (560, "青空")]:
@@ -110,11 +130,7 @@ def exercise(page, reduced=False):
     start(6)
     expect(dots).to_have_count(0)
     finish("Cancel")
-    load(7)
-    start(7)
-    pause(400)
-    expect(hit).to_have_count(0)
-    finish()
+    middle_row()
     start(7)
     pause(420)
     move(188, 380, 10)
