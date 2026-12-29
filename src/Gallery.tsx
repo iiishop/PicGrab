@@ -10,7 +10,7 @@ export function src(p: Photo) {
   return Capacitor.convertFileSrc(p.storedUri ?? p.uri)
 }
 export type Source = { photo: Photo; node: HTMLElement }
-export type Press = Source & { start: Point; id: number }
+export type Press = Source & { start: Point; id: number; stack?: Source[]; batch?: Photo[] }
 export const point = (e: { clientX: number; clientY: number }) => ({ x: e.clientX, y: e.clientY })
 export function center(node: Element) {
   const r = node.getBoundingClientRect()
@@ -37,8 +37,9 @@ type Props = {
   press?: (p: Press) => void
   origin?: Point
   hiddenId?: number
+  selected?: Map<number, Photo>
 }
-export function Gallery({ photos, preview, press, origin, hiddenId }: Props) {
+export function Gallery({ photos, preview, press, origin, hiddenId, selected }: Props) {
   const reduced = useReducedMotion()
   const [columns] = useState(() => new Map<number, number>())
   const [first] = useState(() => new Set(photos.slice(0, 4).map((p) => p.entryId)))
@@ -52,7 +53,7 @@ export function Gallery({ photos, preview, press, origin, hiddenId }: Props) {
     items.forEach((col, i) => col.forEach(({ photo }) => columns.set(photo.entryId, i)))
     first.clear()
   }, [photos])
-  useLayoutEffect(() => () => cancel.current(), [])
+  useLayoutEffect(() => () => cancel.current(), [selected, !!press])
   function begin(e: PointerEvent<HTMLButtonElement>, photo: Photo) {
     if (!e.isPrimary || e.button !== 0) return
     cancel.current()
@@ -78,30 +79,51 @@ export function Gallery({ photos, preview, press, origin, hiddenId }: Props) {
       finish()
       tapping.current = false
     }
-    const timer = press
-      ? window.setTimeout(() => {
-          abort()
-          if (!node.isConnected || document.hidden || node.closest('[inert],[hidden]')) return
-          // Transferring implicit touch capture from the frame would emit
-          // lostpointercapture on the first drag and dismiss the sorter.
-          if (!target.hasPointerCapture(id)) node.setPointerCapture(id)
-          // Android can retarget the synthesized click to a newly mounted portal.
-          const suppress = (event: MouseEvent) => {
-            if (event.detail) {
-              event.preventDefault()
-              event.stopImmediatePropagation()
+    const timer =
+      press && (!selected || selected.has(photo.entryId))
+        ? window.setTimeout(() => {
+            abort()
+            if (!node.isConnected || document.hidden || node.closest('[inert],[hidden]')) return
+            // Transferring implicit touch capture from the frame would emit
+            // lostpointercapture on the first drag and dismiss the sorter.
+            if (!target.hasPointerCapture(id)) node.setPointerCapture(id)
+            // Android can retarget the synthesized click to a newly mounted portal.
+            const suppress = (event: MouseEvent) => {
+              if (event.detail) {
+                event.preventDefault()
+                event.stopImmediatePropagation()
+              }
+              clear()
             }
-            clear()
-          }
-          function clear() {
-            window.removeEventListener('click', suppress, true)
-            window.removeEventListener('pointerdown', clear, true)
-          }
-          window.addEventListener('click', suppress, true)
-          window.addEventListener('pointerdown', clear, true)
-          press({ photo, node, start, id })
-        }, 250)
-      : undefined
+            function clear() {
+              window.removeEventListener('click', suppress, true)
+              window.removeEventListener('pointerdown', clear, true)
+            }
+            window.addEventListener('click', suppress, true)
+            window.addEventListener('pointerdown', clear, true)
+            const gesture: Press = { photo, node, start, id }
+            if (selected) {
+              gesture.batch = Array.from(selected.values())
+              if (selected.size > 1) {
+                const visible: Source[] = [{ photo, node }],
+                  distant: Source[] = []
+                node
+                  .closest('.gallery')!
+                  .querySelectorAll<HTMLElement>('[aria-pressed=true]')
+                  .forEach((el) => {
+                    if (el === node) return
+                    const item = selected.get(Number(el.dataset.entry))
+                    if (!item) return
+                    const r = el.getBoundingClientRect()
+                    const group = r.bottom > 0 && r.top < innerHeight ? visible : distant
+                    group.push({ node: el, photo: item })
+                  })
+                gesture.stack = visible.concat(distant.slice(0, Math.max(0, 6 - visible.length)))
+              }
+            }
+            press(gesture)
+          }, 250)
+        : undefined
     cancel.current = abort
     window.addEventListener('pointermove', move, true)
     window.addEventListener('pointerup', finish, true)
@@ -135,10 +157,16 @@ export function Gallery({ photos, preview, press, origin, hiddenId }: Props) {
                   delay: intro ? (number - 1) * 0.04 : 0,
                   layout: transition(reduced),
                 }}
-                className={hiddenId === photo.entryId ? 'placeholder' : undefined}
+                className={
+                  hiddenId != null && (selected ? selected.has(photo.entryId) : hiddenId === photo.entryId)
+                    ? 'placeholder'
+                    : undefined
+                }
               >
                 <button
                   className="photo"
+                  data-entry={photo.entryId}
+                  aria-pressed={selected?.has(photo.entryId)}
                   onContextMenu={(e) => e.preventDefault()}
                   onPointerDown={(e) => begin(e, photo)}
                   onClick={(e) => {
@@ -148,6 +176,11 @@ export function Gallery({ photos, preview, press, origin, hiddenId }: Props) {
                   <div className="frame" style={{ aspectRatio: 1 / ratio }}>
                     <Picture photo={photo} />
                   </div>
+                  {selected && (
+                    <span className="check" aria-hidden>
+                      {selected.has(photo.entryId) ? '✓' : ''}
+                    </span>
+                  )}
                 </button>
               </motion.figure>
             )

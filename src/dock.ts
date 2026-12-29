@@ -43,7 +43,7 @@ export function dock(
   // For left-side bubbles the preview fits between the bubble and the list.
   const center = pic.offsetLeft + pic.offsetWidth / 2
   const previewX = g.pivot < 130 ? Math.min(g.left - 70, g.pivot + 90) : g.pivot - 90
-  const shift = previewX - center
+  const shift = pic.classList.contains('stack') ? 0 : previewX - center
   let ordinary: Target | undefined
   let lastEngaged = false
 

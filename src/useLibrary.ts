@@ -148,8 +148,9 @@ export function useLibrary(hold: boolean, reading: boolean) {
       live = false
     }
   }, [events, ready, hold, busy, stopped, reading, incoming])
-  function remove(photo: PicGrabPhoto) {
-    set((old) => old && { ...old, photos: old.photos.filter((p) => p.entryId !== photo.entryId) })
+  function remove(photos: PicGrabPhoto[]) {
+    const ids = new Set(photos.map(p => p.entryId))
+    set((old) => old && { ...old, photos: old.photos.filter((p) => !ids.has(p.entryId)) })
   }
   function update(initialTimeMs: number) {
     set((old) => old && { ...old, initialTimeMs })
