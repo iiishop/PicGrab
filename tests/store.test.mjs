@@ -101,3 +101,37 @@ test('source visibility affects only inbox items and preserves hidden and archiv
   assert.equal((await store.bootstrap()).photos[0].storedUri, 'sample2')
   await store.sortPhoto({ mediaId: 2, targetDirectoryId })
 })
+
+test('folder drag rechecks nested conflicts, keeps both archives and protects replacements', async () => {
+  const s = createMockPicGrabStore([1, 2].map(mediaId => ({
+    mediaId, uri: 'sample' + mediaId, displayName: 'same.png', width: 1, height: 1, addedAtMs: 90000,
+  })))
+  await s.initialize({ initialTimeMs: 60000 })
+  await s.importDirectories({ paths: ['A/X/empty', 'B/a/x', 'B/a/old'] })
+  const at = async path => (await s.listDirectories()).directories.find(d => d.relativePath === path)
+  for (const [mediaId, names] of [[1, ['A','A/X']], [2, ['B','B/a','B/a/x']]]) {
+    for (const path of names) await s.sortPhoto({mediaId, targetDirectoryId:(await at(path)).id})
+  }
+  s.simulateVisibility(1, false)
+  const sourceId = (await at('A')).id
+  const args = {sourceId, parentId:(await at('B')).id}
+  await assert.rejects(s.moveDirectory({sourceId, parentId:(await at('A/X')).id}))
+  const preview = await s.moveDirectory(args)
+  assert.equal(preview.conflict.photos, 1)
+  assert.ok(await at('A/X'))
+  await s.importDirectories({paths:['B/a/new']})
+  const again = await s.moveDirectory({...args,token:preview.conflict.token,action:'replace'})
+  assert.ok(again.conflict)
+  assert.ok(await at('A'))
+  await s.moveDirectory({...args,token:again.conflict.token,action:'merge'})
+  assert.ok(await at('B/a/x/empty'))
+  assert.equal((await at('B/a/x')).photoCount, 2)
+  assert.equal((await s.listDirectoryPhotos({directoryId:(await at('B/a/x')).id})).photos.length,2)
+  await s.importDirectories({ paths: ['A/other'] })
+  const up = {sourceId:(await at('B/a')).id, parentId:null}
+  const {conflict} = await s.moveDirectory(up)
+  const receipt = await s.moveDirectory({...up, token:conflict.token, action:'replace'})
+  assert.ok(await at(receipt.backup + '/other'))
+  assert.equal((await at('a/x')).photoCount, 2)
+  assert.equal(await at('B/a'), undefined)
+})

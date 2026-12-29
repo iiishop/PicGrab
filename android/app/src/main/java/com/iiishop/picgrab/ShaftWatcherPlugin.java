@@ -257,6 +257,11 @@ public class ShaftWatcherPlugin extends Plugin {
         run(call, () -> new JSObject().put("directories", store.directories()));
     }
 
+    @PluginMethod public void moveDirectory(PluginCall call) {
+        run(call, () -> archives.moveDirectory(id(call, "sourceId"), directoryId(call, "parentId"),
+                call.getString("action"), call.getString("token")));
+    }
+
     @PluginMethod public void createDirectory(PluginCall call) {
         run(call, () -> store.createDirectory(directoryId(call, "parentId"), call.getString("name")));
     }

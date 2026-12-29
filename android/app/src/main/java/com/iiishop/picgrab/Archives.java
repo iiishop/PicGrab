@@ -60,10 +60,72 @@ final class Archives {
         if (resolver.delete(uri, null, null) != 1) throw new IOException("副本清理失败");
     }
 
+    JSObject moveDirectory(String source, String parent, String action, String token) {
+        JSObject[] result = new JSObject[1];
+        java.util.function.BooleanSupplier change = () -> {
+            result[0] = new DirectoryMove(store).apply(source, parent, action, token);
+            return !result[0].has("conflict");
+        };
+        if (hub == null) change.getAsBoolean();
+        else hub.commitIfChanged(change);
+        if (!result[0].has("conflict") && !recoverPaths()) result[0].put("pending", true);
+        return result[0];
+    }
+
+    // MediaStore is outside SQLite. Keep URI identity and replay the latest committed
+    // target, including after interruption between update and acknowledgement.
+    private boolean recoverPaths() {
+        boolean complete = true;
+        try (Cursor c = store.db().rawQuery("SELECT p.media_id,p.stored_uri,t.name,p.uri FROM archive_paths a " +
+                "JOIN photos p ON p.media_id=a.media_id LEFT JOIN themes t ON t.id=p.assigned_directory_id", null)) {
+            java.util.List<String> done = new java.util.ArrayList<>();
+            while (c.moveToNext()) {
+                try {
+                    if (!c.isNull(1) && !c.isNull(2)) {
+                        if (c.getString(1).equals(c.getString(3))) throw new IOException("不能移动原图");
+                        relocateCopy(Uri.parse(c.getString(1)), ROOT + c.getString(2) + "/", c.getString(0));
+                    }
+                    done.add(c.getString(0));
+                } catch (IOException | RuntimeException failure) {
+                    complete = false;
+                    android.util.Log.w("PicGrab", "归档路径待恢复 " + failure.getClass().getSimpleName());
+                }
+            }
+            for (String id : done) store.db().delete("archive_paths", "media_id=?", new String[]{id});
+        } catch (RuntimeException failure) {
+            android.util.Log.w("PicGrab", "归档路径待核对 " + failure.getClass().getSimpleName());
+            return false;
+        }
+        return complete;
+    }
+
+    private static boolean samePath(String expected, String actual) {
+        return actual != null && expected.toLowerCase(java.util.Locale.ROOT).equals(actual.toLowerCase(java.util.Locale.ROOT));
+    }
+
+    private void relocateCopy(Uri uri, String path, String id) throws IOException {
+        String name;
+        try (Cursor c = query(uri, new String[]{Media.OWNER_PACKAGE_NAME, Media.RELATIVE_PATH, Media.DISPLAY_NAME}, null)) {
+            if (!c.moveToFirst() || !owner.equals(c.getString(0)) || c.isNull(1) || !c.getString(1).startsWith(ROOT))
+                throw new IOException("无法核实副本归属");
+            if (samePath(path, c.getString(1))) return;
+            name = c.getString(2);
+        }
+        ContentValues values = new ContentValues();
+        values.put(Media.RELATIVE_PATH, path);
+        values.put(Media.DISPLAY_NAME, filename(path, name, id));
+        if (resolver.update(uri, values, null, null) != 1) throw new IOException("副本移动失败");
+        try (Cursor c = query(uri, new String[]{Media.RELATIVE_PATH}, null)) {
+            if (!c.moveToFirst() || !samePath(path, c.getString(0))) throw new IOException("副本目录不匹配");
+        }
+        requireVisible(uri);
+    }
+
     // 0 rolls back an unpublished/uncommitted target. 1 finishes a root return.
     // 2 cleans the superseded copy only after its replacement committed.
     void recover() throws IOException {
         if (hub != null) hub.reconcile();
+        recoverPaths();
         try (Cursor c = store.db().rawQuery("SELECT media_id,uri,undo FROM transfers", null)) {
             while (c.moveToNext()) {
                 String id = c.getString(0);
@@ -262,7 +324,7 @@ final class Archives {
         }
         try {
             try (Cursor c = query(target, new String[]{Media.RELATIVE_PATH}, null)) {
-                if (!c.moveToFirst() || !path.equals(c.getString(0))) throw new IOException("目标目录不匹配");
+                if (!c.moveToFirst() || !samePath(path, c.getString(0))) throw new IOException("目标目录不匹配");
             }
             try (InputStream in = resolver.openInputStream(source);
                  OutputStream out = resolver.openOutputStream(target)) {

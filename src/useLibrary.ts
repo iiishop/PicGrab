@@ -34,7 +34,7 @@ export function useLibrary(hold: boolean, reading: boolean) {
   const dirty = useRef<symbol | null>(null)
   const ready = state?.initialTimeMs != null
   // All writes share one synchronous lock. Refresh errors never replay the write.
-  async function run(task: () => Promise<void>, onError = report) {
+  async function run(task: () => Promise<unknown>, onError = report) {
     if (locked.current) return
     locked.current = true
     generation.current++
@@ -66,6 +66,7 @@ export function useLibrary(hold: boolean, reading: boolean) {
       set((old) => old && { ...old, directories, ...result })
       announce(0)
       report('')
+      return directories
     } catch (e) {
       if (token !== generation.current) return
       if ((e as { code?: string }).code === 'PERMISSION') fail()

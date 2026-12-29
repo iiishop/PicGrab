@@ -4,10 +4,11 @@ import { transition } from './transition'
 import { Create, TimeForm, type Creation } from './Forms'
 import { rank } from './targets'
 import { Gallery, Preview, src, type Source, type Press } from './Gallery'
-import { picGrabStore as store, type Directory, type Move, type PicGrabPhoto } from './native/picgrabPlugin'
+import { picGrabStore as store, type FolderMove, type Conflict, type Directory, type Move, type PicGrabPhoto } from './native/picgrabPlugin'
 import type { ComputerDraft } from './native/computer'
 import { Transfer } from './Transfer'
 import { Sorter, FolderIcon } from './Sorter'
+import { FolderConflict, useFolderDrag } from './FolderDrag'
 import { useLibrary, reason } from './useLibrary'
 
 type Receipt = {
@@ -31,7 +32,8 @@ export default function App() {
   const [settings, configure] = useState(false)
   const [records, record] = useState<Receipt[]>([])
   const [all, expand] = useState(false)
-  const [notice, tell] = useState<'found' | '原图已不可用' | ''>('')
+  const [notice, tell] = useState('')
+  const [collision, ask] = useState<{ move: FolderMove; conflict: Conflict }>()
   const [problem, warn] = useState('')
   const reduced = useReducedMotion()
   const feed = useRef<HTMLElement>(null)
@@ -42,7 +44,29 @@ export default function App() {
   const current = state?.directories.find((d) => d.id === directoryId)
   const folders = rank(state?.directories.filter((d) => d.parentId === directoryId) ?? [])
   const path = deferred ? '暂不分拣' : (current?.relativePath ?? '根目录')
-  const modal = !!(source || press || creation || settings)
+  const modal = !!(source || press || creation || settings || collision)
+  function moveFolder(move: FolderMove) {
+    ask(undefined)
+    void run(async () => {
+      const result = await store.moveDirectory(move)
+      if (result.conflict) {
+        ask({ move, conflict: result.conflict })
+        return
+      }
+      // Only invalidate undo receipts whose parent-child relation disappeared.
+      const directories = await refresh()
+      if (!directories) return
+      record(items => items.filter(({ move }) => {
+        if (!move || (move.fromDirectoryId == null && move.toDirectoryId == null)) return true
+        const child = move.countedSort ? move.toDirectoryId : move.fromDirectoryId
+        const parent = move.countedSort ? move.fromDirectoryId : move.toDirectoryId
+        return directories.some(d => d.id === child && d.parentId === parent)
+      }))
+      tell('已移至 ' + result.path + (result.backup ? ' · 原目录已存入 ' + result.backup : ''))
+      if (result.pending) warn('图库副本路径待同步，重启后自动重试')
+    }, warn)
+  }
+  const drag = useFolderDrag(ready && inbox && !modal && !busy && !stopped && !lib.error, current, moveFolder)
   function go(id: number | null, deferred = false) {
     void run(() => refresh({ directoryId: id, deferred }))
   }
@@ -71,6 +95,7 @@ export default function App() {
       record([])
       create(undefined)
       configure(false)
+      ask(undefined)
     }
   }, [stopped])
   useLayoutEffect(() => {
@@ -99,7 +124,9 @@ export default function App() {
   useEffect(() => {
     function back(e: Event) {
       if ((e instanceof KeyboardEvent && e.key !== 'Escape') || (press && !creation)) return
-      if (busy || (tab === 'transfer' && savingComputer)) e.preventDefault()
+      if (drag.cancel()) return e.preventDefault()
+      if (collision) ask(undefined)
+      else if (busy || (tab === 'transfer' && savingComputer)) e.preventDefault()
       else if (creation) create(undefined)
       else if (source) preview(undefined)
       else if (settings) configure(false)
@@ -231,7 +258,7 @@ export default function App() {
         <div className="panel" hidden={!inbox}>
           <header>
             {(current || deferred) && (
-              <button disabled={busy} aria-label="上一级" onClick={() => go(current?.parentId ?? null)}>
+              <button disabled={busy} aria-label="上一级" data-up={current ? true : undefined} onClick={() => go(current?.parentId ?? null)}>
                 ‹ 返回
               </button>
             )}
@@ -243,7 +270,7 @@ export default function App() {
               设置
             </button>
           </header>
-          <div key={path} className="directory-strip">
+          <div key={path} className="directory-strip" {...drag.handlers}>
             <button disabled={busy} onClick={() => create({ parent: current, siblings: folders })}>
               ＋ 新建
             </button>
@@ -253,7 +280,7 @@ export default function App() {
               </button>
             )}
             {folders.map((d) => (
-              <button key={d.id} disabled={busy} onClick={() => go(d.id)}>
+              <button data-folder={d.id} key={d.id} disabled={busy} onClick={() => go(d.id)}>
                 <span>{d.name}</span>
                 <small>{d.photoCount}</small>
               </button>
@@ -293,7 +320,7 @@ export default function App() {
           </motion.section>
           {(incoming > 0 || message) && (
             <button
-              className="news"
+              className={message.startsWith('已移至') ? 'news folder-news' : 'news'}
               onClick={() => {
                 read(false)
                 tell('')
@@ -427,6 +454,8 @@ export default function App() {
           commit={commit}
         />
       )}
+      {collision && <FolderConflict conflict={collision.conflict} close={() => ask(undefined)}
+        choose={action => moveFolder({ ...collision.move, action, token: collision.conflict.token })} />}
       {creation && <Create lib={lib} config={creation} close={() => create(undefined)} />}
     </>
   )
