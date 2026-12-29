@@ -85,9 +85,9 @@ final class DirectoryMove {
         try { digest = MessageDigest.getInstance("SHA-256"); }
         catch (NoSuchAlgorithmException e) { throw new AssertionError(e); }
         int photos = 0, folders = 0, incoming = 0, children = 0;
-        try (Cursor c = db.rawQuery("SELECT t.id,t.name,t.created_at_ms,p.media_id,p.stored_uri FROM themes t " +
-                "LEFT JOIN photos p ON p.assigned_directory_id=t.id WHERE t.name IN (?,?) OR " +
-                "instr(t.name,?||'/')=1 OR instr(t.name,?||'/')=1 ORDER BY t.id,p.media_id",
+        try (Cursor c = db.rawQuery("SELECT t.id,t.name,t.created_at_ms,p.entry_id,p.stored_uri FROM themes t " +
+                "LEFT JOIN photos p ON p.assigned_directory_id=t.id AND p.deleted_at_ms IS NULL WHERE t.name IN (?,?) OR " +
+                "instr(t.name,?||'/')=1 OR instr(t.name,?||'/')=1 ORDER BY t.id,p.entry_id",
                 new String[]{from, to, from, to})) {
             long last = -1;
             while (c.moveToNext()) {
@@ -126,8 +126,8 @@ final class DirectoryMove {
             String key = step.name.toLowerCase(Locale.ROOT);
             String fullKey = prefix(step.parent, "name_key") + key;
             String survivor = lookup(fullKey);
-            sql("INSERT OR IGNORE INTO location_changes SELECT media_id FROM photos WHERE assigned_directory_id=?", id);
-            sql("INSERT OR IGNORE INTO archive_paths SELECT media_id FROM photos WHERE assigned_directory_id=?", id);
+            sql("INSERT OR IGNORE INTO location_changes SELECT entry_id FROM photos WHERE assigned_directory_id=? AND deleted_at_ms IS NULL", id);
+            sql("INSERT OR IGNORE INTO archive_paths SELECT entry_id FROM photos WHERE assigned_directory_id=? AND deleted_at_ms IS NULL", id);
             if (survivor == null) {
                 survivor = id;
                 reparent(step, key, fullKey);

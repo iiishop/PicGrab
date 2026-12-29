@@ -5,6 +5,8 @@ import android.content.Context;
 import android.net.Uri;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import org.json.JSONObject;
@@ -77,6 +79,65 @@ final class TransferHub implements AutoCloseable {
         }
     }
 
+    String commitDelete(Runnable commit, long entryId) {
+        String outcome;
+        synchronized (engine) {
+            commit.run();
+            try {
+                outcome = engine.markDeleted(entryId, System.currentTimeMillis());
+                photos.db().delete("location_changes", "entry_id=?", new String[]{Long.toString(entryId)});
+                reconcile();
+            } catch (RuntimeException pending) {
+                android.util.Log.w("PicGrab", "删除状态待同步 " + pending.getClass().getSimpleName());
+                return "none";
+            }
+        }
+        try {
+            notifyChanged();
+        } catch (RuntimeException failure) {
+            android.util.Log.w("PicGrab", "传输状态通知失败 " + failure.getClass().getSimpleName());
+        }
+        return outcome;
+    }
+
+    void commitRestoreDelete(Runnable commit, long entryId, String transferOutcome) {
+        synchronized (engine) {
+            commit.run();
+            try {
+                if (!"none".equals(transferOutcome)) {
+                    try (android.database.Cursor rows = photos.db().rawQuery(
+                            "SELECT p.entry_id,p.media_id,t.name,p.display_name,p.stored_uri,p.uri " +
+                            "FROM photos p LEFT JOIN themes t ON t.id=p.assigned_directory_id " +
+                            "WHERE p.entry_id=? AND p.deleted_at_ms IS NULL",
+                            new String[]{Long.toString(entryId)})) {
+                        if (rows.moveToFirst()) {
+                            long now = System.currentTimeMillis();
+                            engine.restoreDeleted(
+                                    rows.getLong(0),
+                                    rows.getLong(1),
+                                    rows.isNull(2) ? null : rows.getString(2),
+                                    rows.getString(3),
+                                    rows.isNull(4) ? null : rows.getString(4),
+                                    rows.getString(5),
+                                    "target_changed".equals(transferOutcome),
+                                    now);
+                        }
+                    }
+                    photos.db().delete("location_changes", "entry_id=?", new String[]{Long.toString(entryId)});
+                }
+                reconcile();
+            } catch (RuntimeException pending) {
+                android.util.Log.w("PicGrab", "恢复状态待同步 " + pending.getClass().getSimpleName());
+                return;
+            }
+        }
+        try {
+            notifyChanged();
+        } catch (RuntimeException failure) {
+            android.util.Log.w("PicGrab", "传输状态通知失败 " + failure.getClass().getSimpleName());
+        }
+    }
+
     void reconcile() {
         synchronized (engine) {
             engine.pendingLocations(true);
@@ -85,18 +146,20 @@ final class TransferHub implements AutoCloseable {
             while (true) {
                 long last = -1;
                 try (android.database.Cursor rows = photos.db().rawQuery(
-                        "SELECT p.media_id,t.name,p.display_name,p.stored_uri,p.uri FROM location_changes c " +
-                        "JOIN photos p ON p.media_id=c.media_id LEFT JOIN themes t ON t.id=p.assigned_directory_id " +
-                        "ORDER BY c.media_id LIMIT 128", null)) {
+                        "SELECT p.entry_id,p.media_id,t.name,p.display_name,p.stored_uri,p.uri,p.deleted_at_ms " +
+                        "FROM location_changes c JOIN photos p ON p.entry_id=c.entry_id " +
+                        "LEFT JOIN themes t ON t.id=p.assigned_directory_id ORDER BY c.entry_id LIMIT 128", null)) {
                     while (rows.moveToNext()) {
                         last = rows.getLong(0);
+                        long mediaId = rows.getLong(1);
                         long now = System.currentTimeMillis();
-                        if (rows.isNull(1)) engine.updatePhoneLocation(last, null, rows.getString(3), now);
-                        else engine.enqueue(last, rows.getString(1), rows.getString(2), rows.getString(3), rows.getString(4), now);
+                        if (!rows.isNull(6)) engine.markDeleted(last, now);
+                        else if (rows.isNull(2)) engine.updatePhoneLocation(last, null, rows.getString(4), now);
+                        else engine.enqueue(last, mediaId, rows.getString(2), rows.getString(3), rows.getString(4), rows.getString(5), now);
                     }
                 }
                 if (last == -1) break;
-                photos.db().delete("location_changes", "media_id<=?", new String[]{Long.toString(last)});
+                photos.db().delete("location_changes", "entry_id<=?", new String[]{Long.toString(last)});
             }
             engine.pendingLocations(false);
         }
@@ -137,7 +200,11 @@ final class TransferHub implements AutoCloseable {
     private InputStream openLocalContent(String storedUri, String sourceUri) throws IOException {
         if (storedUri != null && !storedUri.isEmpty()) {
             try {
-                InputStream in = resolver.openInputStream(Uri.parse(storedUri));
+                Uri parsed = Uri.parse(storedUri);
+                if ("file".equals(parsed.getScheme()) && parsed.getPath() != null) {
+                    return new FileInputStream(new File(parsed.getPath()));
+                }
+                InputStream in = resolver.openInputStream(parsed);
                 if (in != null) return in;
             } catch (IOException | SecurityException ignored) {
             }
@@ -154,9 +221,11 @@ final class TransferHub implements AutoCloseable {
         for (TransferEngine.Job j : snap.items) {
             items.put(new JSObject()
                     .put("jobId", j.jobId)
+                    .put("entryId", j.entryId)
                     .put("mediaId", j.mediaId)
                     .put("relativeDir", j.relativeDir)
                     .put("phoneRelativeDir", j.phoneRelativeDir == null ? JSONObject.NULL : j.phoneRelativeDir)
+                    .put("entryDeleted", j.entryDeleted)
                     .put("fileName", j.fileName)
                     .put("state", j.state)
                     .put("attempts", j.attempts)

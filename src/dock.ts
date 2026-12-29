@@ -19,6 +19,7 @@ export function dock(
   rows: Target[],
   reduced: boolean,
   highlight: (t?: Target) => void,
+  onEngaged?: (engaged: boolean) => void,
 ) {
   const hub = targets.find((t) => t.more)!
   const g = dockGeometry(hub, innerWidth, root.clientHeight, rows.length)
@@ -41,6 +42,16 @@ export function dock(
   const pic = root.querySelector<HTMLElement>('.mini')!
   const shift = Math.min(0, g.pivot - 90 - pic.offsetLeft - pic.offsetWidth / 2)
   let ordinary: Target | undefined
+  let lastEngaged = false
+
+  function syncEngaged() {
+    const nowEngaged = open || progress >= 0.18
+    if (nowEngaged !== lastEngaged) {
+      lastEngaged = nowEngaged
+      onEngaged?.(nowEngaged)
+    }
+    return nowEngaged
+  }
 
   function updateHit() {
     // A stationary finger over the original trigger must never inherit a passing row.
@@ -122,6 +133,7 @@ export function dock(
       scrolling = edge > 0 ? offset < g.max : edge < 0 && offset > 0
     }
     updateHit()
+    syncEngaged()
     if (!open && previous >= 0.18 && progress < 0.18) highlight(ordinary)
     draw()
     if (progress !== Number(open) || scrolling) frame = requestAnimationFrame(tick)
@@ -157,9 +169,11 @@ export function dock(
       }
       ordinary = open || selected === hub ? undefined : selected
       updateHit()
+      syncEngaged()
       schedule()
       return open ? rows[index] : progress < 0.18 ? ordinary : undefined
     },
+    engaged: () => open || progress >= 0.18,
     goal: () => items[index],
     stop: () => cancelAnimationFrame(frame),
   }

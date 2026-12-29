@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { ring, tracker, distance, arc, rank, dockGeometry, dockHit, spring } from '../src/targets.ts'
+import { ring, tracker, distance, arc, rank, dockGeometry, dockHit, spring, topZones, topTracker } from '../src/targets.ts'
 import { distribute } from '../src/layout.ts'
 
 const bounds = { left: 0, right: 412, top: 24, bottom: 890 }
@@ -104,4 +104,40 @@ test('spring preserves velocity on mid-flight reversals and settles', () => {
   assert.ok(spring(p, v, true, 0.001)[0] < p)
   for (let i = 0; i < 60; i++) [p, v] = spring(p, v, true, 0.016)
   assert.equal(p, 1)
+})
+
+test('top drop zones stay disjoint from upper drops and dock row 0, guard top-edge starts and grazing', () => {
+  const safe = { left: 0, right: 412, top: 0, bottom: 915 }
+  const zones = topZones(safe)
+  assert.equal(zones.length, 2)
+  const [copy, del] = zones
+  assert.equal(copy.action, 'copy')
+  assert.equal(del.action, 'delete')
+  assert.ok(del.left - copy.right >= 16)
+
+  // Disjoint from highest possible upper ring drop hit circle (including +6px hysteresis) and dock top (84px).
+  const highRing = ring({ x: 206, y: 0 }, safe, folders)
+  const highestDrop = highRing.targets.find((t) => t.angle === -38)
+  assert.ok(copy.bottom + 4 < highestDrop.y - 62)
+  const dockG = dockGeometry(highRing.targets.find((t) => t.more), 412, 915, 16)
+  assert.ok(del.bottom + 4 < dockG.top)
+
+  // Grazing bottom border or neutral middle gap never activates; explicit interior entry does.
+  const fromMiddle = topTracker({ x: 206, y: 320 }, zones)
+  assert.equal(fromMiddle({ x: 100, y: 65 }), undefined)
+  assert.equal(fromMiddle({ x: 100, y: 50 })?.action, 'copy')
+  // Hysteresis keeps copy active slightly past bottom while clearing cleanly in neutral gap.
+  assert.equal(fromMiddle({ x: 100, y: 69 })?.action, 'copy')
+  assert.equal(fromMiddle({ x: 206, y: 40 }), undefined)
+  assert.equal(fromMiddle({ x: 320, y: 40 })?.action, 'delete')
+  assert.equal(fromMiddle({ x: 206, y: 200 }), undefined)
+
+  // Starting inside the top-left zone blocks accidental copy until leaving and deliberately re-entering.
+  const fromTop = topTracker({ x: 100, y: 40 }, zones)
+  assert.equal(fromTop({ x: 105, y: 42 }), undefined)
+  assert.equal(fromTop({ x: 130, y: 42 }), undefined)
+  // Crossing directly into the opposite right zone (delete) works once out of left zone.
+  assert.equal(fromTop({ x: 320, y: 42 })?.action, 'delete')
+  // Returning to left zone after leaving it now works intentionally.
+  assert.equal(fromTop({ x: 100, y: 42 })?.action, 'copy')
 })

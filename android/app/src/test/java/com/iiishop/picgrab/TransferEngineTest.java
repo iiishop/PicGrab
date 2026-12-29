@@ -45,6 +45,7 @@ public class TransferEngineTest {
         private static TransferEngine.Job readJob(ResultSet rs) throws SQLException {
             return new TransferEngine.Job(
                     rs.getString("job_id"),
+                    rs.getLong("entry_id"),
                     rs.getLong("media_id"),
                     rs.getString("relative_dir"),
                     rs.getString("file_name"),
@@ -59,12 +60,14 @@ public class TransferEngineTest {
                     rs.getInt("attempts"),
                     rs.getString("remote_path"),
                     rs.getString("last_error"),
-                    rs.getString("last_error_code"), rs.getString("phone_relative_dir"));
+                    rs.getString("last_error_code"),
+                    rs.getString("phone_relative_dir"),
+                    rs.getInt("entry_deleted") != 0);
         }
 
-        @Override public TransferEngine.Job findByMediaId(long mediaId) {
-            try (PreparedStatement ps = db.prepareStatement("SELECT * FROM transfer_jobs WHERE media_id=?")) {
-                ps.setLong(1, mediaId);
+        @Override public TransferEngine.Job findByEntryId(long entryId) {
+            try (PreparedStatement ps = db.prepareStatement("SELECT * FROM transfer_jobs WHERE entry_id=?")) {
+                ps.setLong(1, entryId);
                 try (ResultSet rs = ps.executeQuery()) {
                     return rs.next() ? readJob(rs) : null;
                 }
@@ -76,36 +79,38 @@ public class TransferEngineTest {
         @Override public void upsertJob(TransferEngine.Job j) {
             try (PreparedStatement ps = db.prepareStatement(
                     "INSERT OR REPLACE INTO transfer_jobs(" +
-                    "job_id,media_id,relative_dir,file_name,stored_uri,source_uri,sha256,size_bytes," +
-                    "state,eligible_at_ms,created_at_ms,updated_at_ms,attempts,remote_path,last_error,last_error_code,phone_relative_dir) " +
-                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
+                    "job_id,entry_id,media_id,relative_dir,file_name,stored_uri,source_uri,sha256,size_bytes," +
+                    "state,eligible_at_ms,created_at_ms,updated_at_ms,attempts,remote_path,last_error,last_error_code," +
+                    "phone_relative_dir,entry_deleted) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
                 ps.setString(1, j.jobId);
-                ps.setLong(2, j.mediaId);
-                ps.setString(3, j.relativeDir);
-                ps.setString(4, j.fileName);
-                ps.setString(5, j.storedUri);
-                ps.setString(6, j.sourceUri);
-                ps.setString(7, j.sha256);
-                ps.setLong(8, j.sizeBytes);
-                ps.setString(9, j.state);
-                ps.setLong(10, j.eligibleAtMs);
-                ps.setLong(11, j.createdAtMs);
-                ps.setLong(12, j.updatedAtMs);
-                ps.setInt(13, j.attempts);
-                ps.setString(14, j.remotePath);
-                ps.setString(15, j.lastError);
-                ps.setString(16, j.lastErrorCode);
-                ps.setString(17, j.phoneRelativeDir);
+                ps.setLong(2, j.entryId);
+                ps.setLong(3, j.mediaId);
+                ps.setString(4, j.relativeDir);
+                ps.setString(5, j.fileName);
+                ps.setString(6, j.storedUri);
+                ps.setString(7, j.sourceUri);
+                ps.setString(8, j.sha256);
+                ps.setLong(9, j.sizeBytes);
+                ps.setString(10, j.state);
+                ps.setLong(11, j.eligibleAtMs);
+                ps.setLong(12, j.createdAtMs);
+                ps.setLong(13, j.updatedAtMs);
+                ps.setInt(14, j.attempts);
+                ps.setString(15, j.remotePath);
+                ps.setString(16, j.lastError);
+                ps.setString(17, j.lastErrorCode);
+                ps.setString(18, j.phoneRelativeDir);
+                ps.setInt(19, j.entryDeleted ? 1 : 0);
                 ps.executeUpdate();
             } catch (SQLException e) {
                 throw new RuntimeException(e);
             }
         }
 
-        @Override public int deleteWaitingByMediaId(long mediaId) {
+        @Override public int deleteWaitingByEntryId(long entryId) {
             try (PreparedStatement ps = db.prepareStatement(
-                    "DELETE FROM transfer_jobs WHERE media_id=? AND state IN ('waiting','failed')")) {
-                ps.setLong(1, mediaId);
+                    "DELETE FROM transfer_jobs WHERE entry_id=? AND state IN ('waiting','failed')")) {
+                ps.setLong(1, entryId);
                 return ps.executeUpdate();
             } catch (SQLException e) {
                 throw new RuntimeException(e);
@@ -130,8 +135,8 @@ public class TransferEngineTest {
         @Override public List<TransferEngine.Job> listEligibleWaiting(long nowMs) {
             List<TransferEngine.Job> list = new ArrayList<>();
             try (PreparedStatement ps = db.prepareStatement(
-                    "SELECT * FROM transfer_jobs WHERE state='waiting' AND eligible_at_ms<=? " +
-                    "ORDER BY created_at_ms ASC, media_id ASC")) {
+                    "SELECT * FROM transfer_jobs WHERE state='waiting' AND entry_deleted=0 AND eligible_at_ms<=? " +
+                    "ORDER BY created_at_ms ASC, entry_id ASC")) {
                 ps.setLong(1, nowMs);
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) list.add(readJob(rs));
@@ -213,7 +218,7 @@ public class TransferEngineTest {
                     if (rs.next() && rs.getObject(1) != null) nextEligible = rs.getLong(1);
                 }
                 try (PreparedStatement ps = db.prepareStatement(
-                        "SELECT * FROM transfer_jobs ORDER BY updated_at_ms DESC, media_id DESC LIMIT ?")) {
+                        "SELECT * FROM transfer_jobs ORDER BY updated_at_ms DESC, entry_id DESC LIMIT ?")) {
                     ps.setInt(1, itemLimit);
                     try (ResultSet rs = ps.executeQuery()) {
                         while (rs.next()) items.add(readJob(rs));
@@ -332,26 +337,26 @@ public class TransferEngineTest {
             assertTrue(engine.flush(11,opener,(job,path,name,h,n,in) -> {
                 engine.updatePhoneLocation(1,"甲/旧","b",12);
                 assertEquals(0, engine.recoverOnBoot(12));
-                assertEquals("sending", store.findByMediaId(1).state);
+                assertEquals("sending", store.findByEntryId(1).state);
                 throw new TransferTarget.TransferException(TransferTarget.FailureKind.OFFLINE, "离线");
             },null).offline);
-            assertEquals("甲/旧",store.findByMediaId(1).relativeDir);
+            assertEquals("甲/旧",store.findByEntryId(1).relativeDir);
             engine.updatePhoneLocation(1,"甲/新","c",14);
-            assertEquals(jobId,store.findByMediaId(1).jobId);
-            assertNull(store.findByMediaId(1).sha256);
+            assertEquals(jobId,store.findByEntryId(1).jobId);
+            assertNull(store.findByEntryId(1).sha256);
             assertFalse(engine.hasEligibleWaiting(23));
             engine.enqueue(2,"乙","b.png","b","src2",0);
-            store.markFailed(store.findByMediaId(2).jobId,"失败","IO_ERROR",2);
+            store.markFailed(store.findByEntryId(2).jobId,"失败","IO_ERROR",2);
             engine.updatePhoneLocation(2,null,null,15);
-            assertNull(store.findByMediaId(2));
+            assertNull(store.findByEntryId(2));
         }
         try (JdbcTransferStore store = new JdbcTransferStore(db)) {
             TransferEngine engine = new TransferEngine(store, 10);
             assertEquals(1,engine.flush(24,opener,target,null).saved);
             engine.updatePhoneLocation(1,"乙","d",25);
             assertEquals(0,engine.flush(50,opener,target,null).attempted);
-            assertEquals("甲/新/a.png",store.findByMediaId(1).remotePath);
-            assertEquals("乙",store.findByMediaId(1).phoneRelativeDir);
+            assertEquals("甲/新/a.png",store.findByEntryId(1).remotePath);
+            assertEquals("乙",store.findByEntryId(1).phoneRelativeDir);
             assertArrayEquals(new byte[]{7},Files.readAllBytes(pc.resolve("甲/新/a.png")));
             assertFalse(Files.exists(pc.resolve("甲/旧")));
             assertFalse(Files.exists(pc.resolve("乙")));
@@ -372,11 +377,11 @@ public class TransferEngineTest {
             store.markSending(job,3);
             engine.updatePhoneLocation(2,"乙/末/头像","d",4);
             assertEquals(1,engine.recoverOnBoot(5));
-            assertEquals("乙/末/头像",store.findByMediaId(2).relativeDir);
+            assertEquals("乙/末/头像",store.findByEntryId(2).relativeDir);
             store.markSending(job,6);
             engine.updatePhoneLocation(2,null,null,7);
             engine.recoverOnBoot(8);
-            assertNull(store.findByMediaId(2));
+            assertNull(store.findByEntryId(2));
         }
     }
 
@@ -389,12 +394,12 @@ public class TransferEngineTest {
                 return new TransferTarget.WriteReceipt(true,path+"/"+name,false,n);
             },null);
             engine.enqueue(1,"乙","a.png","c","src",3);
-            TransferEngine.Job job = store.findByMediaId(1);
+            TransferEngine.Job job = store.findByEntryId(1);
             assertEquals("saved",job.state);
             assertEquals("甲/a.png",job.remotePath);
             assertEquals("乙",job.phoneRelativeDir);
             engine.updatePhoneLocation(1,null,null,4);
-            assertEquals("",store.findByMediaId(1).phoneRelativeDir);
+            assertEquals("",store.findByEntryId(1).phoneRelativeDir);
             assertFalse(engine.hasEligibleWaiting(10));
         }
     }
@@ -519,12 +524,12 @@ public class TransferEngineTest {
             assertEquals(1, engine.snapshot(10).failed);
             assertEquals(1, engine.retryFailed(3L));
             engine.flush(3L, (copy, source) -> {
-                if (store.findByMediaId(1L).sizeBytes > 0) return denied.open(copy, source);
+                if (store.findByEntryId(1L).sizeBytes > 0) return denied.open(copy, source);
                 return new ByteArrayInputStream(new byte[]{1});
             }, target, null);
             assertEquals(0, engine.snapshot(10).saved);
             assertEquals(1, engine.snapshot(10).failed);
-            assertEquals("SOURCE_MISSING", store.findByMediaId(1L).lastErrorCode);
+            assertEquals("SOURCE_MISSING", store.findByEntryId(1L).lastErrorCode);
         }
     }
 
@@ -580,11 +585,171 @@ public class TransferEngineTest {
         }
     }
 
+    @Test public void multiCopyToABCWithAAlreadySavedOfflineRestartAndDisconnectRetry() throws Exception {
+        File dbFile = temp.newFile("transfer_abc.db");
+        Path pcRoot = temp.newFolder("pc_abc").toPath();
+        byte[] payload = "synthetic-png-1-identical-bytes-across-A-B-C".getBytes(StandardCharsets.UTF_8);
+        TransferTarget.ContentOpener opener = (s, o) -> new ByteArrayInputStream(payload);
+        LocalRootTarget target = new LocalRootTarget(pcRoot);
+        long mediaId = 500L;
+        long t0 = 6_000_000L;
+
+        // 1. Entry 500 sorted to A and already saved on computer.
+        try (JdbcTransferStore store = new JdbcTransferStore(dbFile)) {
+            TransferEngine engine = new TransferEngine(store, 0L);
+            engine.enqueue(500L, mediaId, "A", "1.png", "copy://a", "src://500", t0);
+            assertEquals(1, engine.flush(t0, opener, target, null).saved);
+            assertEquals("A/1.png", store.findByEntryId(500L).remotePath);
+
+            // 2. Duplicate twice -> Entry 501 sorted to B, Entry 502 sorted to C while offline.
+            target.offline = true;
+            engine.enqueue(501L, mediaId, "B", "1.png", "copy://b", "src://500", t0 + 10);
+            engine.enqueue(502L, mediaId, "C", "1.png", "copy://c", "src://500", t0 + 20);
+            assertTrue(engine.flush(t0 + 30, opener, target, null).offline);
+            assertEquals(2, engine.snapshot(10).waiting);
+            assertEquals(1, engine.snapshot(10).saved);
+        }
+
+        // 3. Reopen SQLite after simulated restart; flush B and drop connection right after writing C.
+        try (JdbcTransferStore reopened = new JdbcTransferStore(dbFile)) {
+            TransferEngine engine = new TransferEngine(reopened, 0L);
+            target.offline = false;
+            // Drop on B's write-then-ack -> retry must not create a 4th file; then C succeeds.
+            target.dropAfterWriteOnce = true;
+            TransferEngine.FlushResult dropRes = engine.flush(t0 + 100, opener, target, null);
+            assertTrue(dropRes.offline);
+            assertEquals(2, engine.snapshot(10).waiting);
+
+            TransferEngine.FlushResult finalRes = engine.flush(t0 + 200, opener, target, null);
+            assertFalse(finalRes.offline);
+            assertEquals(2, finalRes.saved);
+            assertEquals(0, finalRes.failed);
+            TransferEngine.Snapshot done = engine.snapshot(10);
+            assertEquals(3, done.saved);
+            assertEquals(0, done.waiting);
+        }
+
+        // Verify A/1.png, B/1.png, C/1.png are three real independent files with exact bytes and no 4th file.
+        List<Path> allFiles = new ArrayList<>();
+        try (var walk = Files.walk(pcRoot)) {
+            walk.filter(Files::isRegularFile).forEach(allFiles::add);
+        }
+        assertEquals(3, allFiles.size());
+        for (String dir : List.of("A", "B", "C")) {
+            Path p = pcRoot.resolve(dir).resolve("1.png");
+            assertTrue(Files.isRegularFile(p));
+            assertArrayEquals(payload, Files.readAllBytes(p));
+        }
+    }
+
+    @Test public void softDeleteAndUndoHandleWaitingFailedTargetChangedSendingAndSaved() throws Exception {
+        File dbFile = temp.newFile("transfer_delete.db");
+        Path pcRoot = temp.newFolder("pc_delete").toPath();
+        byte[] payload = "synthetic-delete-test-bytes".getBytes(StandardCharsets.UTF_8);
+        TransferTarget.ContentOpener opener = (s, o) -> new ByteArrayInputStream(payload);
+        LocalRootTarget target = new LocalRootTarget(pcRoot);
+        long t0 = 7_000_000L;
+
+        try (JdbcTransferStore store = new JdbcTransferStore(dbFile)) {
+            TransferEngine engine = new TransferEngine(store, 0L);
+
+            // Waiting -> delete cancels, undo re-enqueues.
+            engine.enqueue(10L, 100L, "B", "1.png", "copy://b", "src://100", t0);
+            assertEquals("cancelled", engine.markDeleted(10L, t0 + 1));
+            assertNull(store.findByEntryId(10L));
+            engine.restoreDeleted(10L, 100L, "B", "1.png", "copy://b", "src://100", false, t0 + 2);
+            assertEquals("waiting", store.findByEntryId(10L).state);
+
+            // Target-changed pause -> delete returns target_changed, undo restores paused (not waiting).
+            engine.pauseWaitingForTargetChange(t0 + 3);
+            assertEquals("target_changed", engine.markDeleted(10L, t0 + 4));
+            assertNull(store.findByEntryId(10L));
+            engine.restoreDeleted(10L, 100L, "B", "1.png", "copy://b", "src://100", true, t0 + 5);
+            assertEquals("failed", store.findByEntryId(10L).state);
+            assertEquals("TARGET_CHANGED", store.findByEntryId(10L).lastErrorCode);
+            assertEquals("target_changed", engine.markDeleted(10L, t0 + 6));
+
+            // Saved -> delete preserves saved receipt and PC file, undo restores phoneRelativeDir without re-upload.
+            engine.enqueue(11L, 100L, "A", "1.png", "copy://a", "src://100", t0 + 10);
+            assertEquals(1, engine.flush(t0 + 10, opener, target, null).saved);
+            assertEquals("saved", engine.markDeleted(11L, t0 + 11));
+            assertTrue(store.findByEntryId(11L).entryDeleted);
+            assertEquals("saved", store.findByEntryId(11L).state);
+            assertEquals("A/1.png", store.findByEntryId(11L).remotePath);
+            engine.restoreDeleted(11L, 100L, "A", "1.png", "copy://a", "src://100", false, t0 + 12);
+            assertFalse(store.findByEntryId(11L).entryDeleted);
+            assertEquals("A", store.findByEntryId(11L).phoneRelativeDir);
+            assertEquals(0, engine.flush(t0 + 13, opener, target, null).attempted);
+
+            // Sending (write succeeds after delete) -> becomes saved with entryDeleted=true, never cancelled.
+            engine.enqueue(12L, 100L, "C", "1.png", "copy://c", "src://100", t0 + 20);
+            engine.flush(t0 + 20, opener, (jobId, dir, name, sha, bytes, content) -> {
+                assertEquals("sending", engine.markDeleted(12L, t0 + 21));
+                return target.writeVerified(jobId, dir, name, sha, bytes, content);
+            }, null);
+            TransferEngine.Job savedDeleted = store.findByEntryId(12L);
+            assertEquals("saved", savedDeleted.state);
+            assertTrue(savedDeleted.entryDeleted);
+            assertTrue(Files.isRegularFile(pcRoot.resolve("C/1.png")));
+
+            // Sending (write disconnects after delete) -> dropped on reconcile so it will not upload later.
+            engine.enqueue(13L, 100L, "D", "1.png", "copy://d", "src://100", t0 + 30);
+            assertTrue(engine.flush(t0 + 30, opener, (jobId, dir, name, sha, bytes, content) -> {
+                assertEquals("sending", engine.markDeleted(13L, t0 + 31));
+                throw new TransferTarget.TransferException(TransferTarget.FailureKind.OFFLINE, "断开");
+            }, null).offline);
+            assertNull(store.findByEntryId(13L));
+            assertEquals(0, engine.flush(t0 + 40, opener, target, null).attempted);
+
+            // Folder-subtree move retargets only the moved copy, leaving other copies independent.
+            engine.enqueue(14L, 100L, "X/Sub", "1.png", "copy://x", "src://100", t0 + 50);
+            engine.enqueue(15L, 100L, "E", "1.png", "copy://e", "src://100", t0 + 51);
+            engine.updatePhoneLocation(14L, "Y/X/Sub", "copy://yx", t0 + 52);
+            assertEquals(2, engine.flush(t0 + 60, opener, target, null).saved);
+            assertTrue(Files.isRegularFile(pcRoot.resolve("Y/X/Sub/1.png")));
+            assertTrue(Files.isRegularFile(pcRoot.resolve("E/1.png")));
+            assertFalse(Files.exists(pcRoot.resolve("X/Sub/1.png")));
+        }
+    }
+
+    @Test public void v2TransferQueueUpgradesToV3AndSupportsDuplicateMediaIds() throws Exception {
+        File dbFile = temp.newFile("transfer_v2.db");
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + dbFile.getAbsolutePath())) {
+            try (PreparedStatement ps = conn.prepareStatement(TransferLedger.SCHEMA_V2)) { ps.executeUpdate(); }
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "INSERT INTO transfer_jobs(job_id,media_id,relative_dir,file_name,source_uri,state," +
+                    "eligible_at_ms,created_at_ms,updated_at_ms,remote_path,phone_relative_dir) " +
+                    "VALUES('old-a',77,'A','1.png','src://77','saved',0,0,0,'A/1.png','A')")) {
+                ps.executeUpdate();
+            }
+            for (String sql : TransferLedger.UPGRADE_V3) {
+                try (PreparedStatement ps = conn.prepareStatement(sql)) { ps.executeUpdate(); }
+            }
+        }
+        try (JdbcTransferStore store = new JdbcTransferStore(dbFile)) {
+            TransferEngine engine = new TransferEngine(store, 0L);
+            TransferEngine.Job migrated = store.findByEntryId(77L);
+            assertNotNull(migrated);
+            assertEquals(77L, migrated.mediaId);
+            assertEquals("saved", migrated.state);
+            assertEquals("A/1.png", migrated.remotePath);
+            // Second copy with the same mediaId=77 now succeeds with a distinct entryId.
+            engine.enqueue(78L, 77L, "B", "1.png", "copy://b", "src://77", 100L);
+            assertEquals("B", store.findByEntryId(78L).relativeDir);
+            assertEquals(1, engine.snapshot(10).saved);
+            assertEquals(1, engine.snapshot(10).waiting);
+        }
+    }
+
     /**
-     * End-to-end integration harness run inside an isolated Samba namespace (127.0.0.1:1445):
+     * End-to-end integration harness run against an isolated loopback Samba fixture:
      * real on-disk SQLite TransferEngine (across restart) + real SmbComputer + real smbd.
      */
     public static void main(String[] args) throws Exception {
+        int smbPort = Integer.getInteger("picgrab.smb.port", 1445);
+        String smbUser = System.getProperty("picgrab.smb.user", "root");
+        String smbShareRoot = System.getProperty("picgrab.smb.shareRoot", "root");
+        String verifyDiskRoot = System.getProperty("picgrab.smb.diskRoot", "");
         Path tmp = Files.createTempDirectory("picgrab-e2e-queue-");
         File dbFile = tmp.resolve("transfer_queue.db").toFile();
         try {
@@ -593,15 +758,17 @@ public class TransferEngineTest {
             byte[] img1 = "e2e-synthetic-alpha-image-payload".getBytes(StandardCharsets.UTF_8);
             byte[] img2 = "e2e-synthetic-beta-undone-payload".getBytes(StandardCharsets.UTF_8);
             byte[] img3 = "e2e-synthetic-gamma-denied-payload".getBytes(StandardCharsets.UTF_8);
+            byte[] multi = "e2e-synthetic-multi-copy-A-B-C-payload-1.png".getBytes(StandardCharsets.UTF_8);
             Map<String, byte[]> local = new HashMap<>();
             local.put("u1", img1);
             local.put("u2", img2);
             local.put("u3", img3);
+            local.put("um", multi);
             TransferTarget.ContentOpener opener = (s, o) -> new ByteArrayInputStream(local.get(s));
 
             // 1. Read 4-level directories from real smbd.
-            try (SmbComputer pc = SmbComputer.open("127.0.0.1", 1445, javax.net.SocketFactory.getDefault(),
-                    "images", "root", "root", "synthetic".toCharArray(), "")) {
+            try (SmbComputer pc = SmbComputer.open("127.0.0.1", smbPort, javax.net.SocketFactory.getDefault(),
+                    "images", smbShareRoot, smbUser, "synthetic".toCharArray(), "")) {
                 List<String> dirs = pc.listDirectories();
                 assertTrue(dirs.containsAll(Arrays.asList(jia, yi)));
             }
@@ -610,16 +777,16 @@ public class TransferEngineTest {
             long t0 = 5_000_000L;
             try (JdbcTransferStore store = new JdbcTransferStore(dbFile)) {
                 TransferEngine engine = new TransferEngine(store, 3500L);
-                engine.enqueue(901L, jia, "e2e_1.png", "u1", "u1", t0);
-                engine.enqueue(902L, jia, "e2e_2.png", "u2", "u2", t0 + 500);
+                engine.enqueue(901L, 901L, jia, "e2e_1.png", "u1", "u1", t0);
+                engine.enqueue(902L, 902L, jia, "e2e_2.png", "u2", "u2", t0 + 500);
                 assertTrue(engine.cancelForUndo(902L));
                 assertEquals(1, engine.snapshot(20).waiting);
             }
 
             // 3. Reopen DB after restart, connect to real smbd, flush -> strictly 1 verified file in 甲/立绘.
             try (JdbcTransferStore reopened = new JdbcTransferStore(dbFile);
-                 SmbComputer pc = SmbComputer.open("127.0.0.1", 1445, javax.net.SocketFactory.getDefault(),
-                         "images", "root", "root", "synthetic".toCharArray(), "")) {
+                 SmbComputer pc = SmbComputer.open("127.0.0.1", smbPort, javax.net.SocketFactory.getDefault(),
+                         "images", smbShareRoot, smbUser, "synthetic".toCharArray(), "")) {
                 TransferEngine engine = new TransferEngine(reopened, 3500L);
                 TransferEngine.FlushResult res = engine.flush(t0 + 5000, opener, pc, null);
                 assertFalse(res.offline);
@@ -631,9 +798,9 @@ public class TransferEngineTest {
             // 4. Write to readonly share -> fails cleanly with ACCESS_DENIED, saved stays 1, retry on writable share succeeds.
             try (JdbcTransferStore reopened = new JdbcTransferStore(dbFile)) {
                 TransferEngine engine = new TransferEngine(reopened, 0L);
-                engine.enqueue(903L, jia, "e2e_3.png", "u3", "u3", t0 + 6000);
-                try (SmbComputer ro = SmbComputer.open("127.0.0.1", 1445, javax.net.SocketFactory.getDefault(),
-                        "readonly", "root", "root", "synthetic".toCharArray(), "")) {
+                engine.enqueue(903L, 903L, jia, "e2e_3.png", "u3", "u3", t0 + 6000);
+                try (SmbComputer ro = SmbComputer.open("127.0.0.1", smbPort, javax.net.SocketFactory.getDefault(),
+                        "readonly", smbShareRoot, smbUser, "synthetic".toCharArray(), "")) {
                     TransferEngine.FlushResult roRes = engine.flush(t0 + 6000, opener, ro, null);
                     assertEquals(0, roRes.saved);
                     assertEquals(1, roRes.failed);
@@ -641,15 +808,65 @@ public class TransferEngineTest {
                     assertEquals(1, engine.snapshot(20).saved);
                 }
                 assertEquals(1, engine.retryFailed(t0 + 7000));
-                try (SmbComputer rw = SmbComputer.open("127.0.0.1", 1445, javax.net.SocketFactory.getDefault(),
-                        "images", "root", "root", "synthetic".toCharArray(), "")) {
+                try (SmbComputer rw = SmbComputer.open("127.0.0.1", smbPort, javax.net.SocketFactory.getDefault(),
+                        "images", smbShareRoot, smbUser, "synthetic".toCharArray(), "")) {
                     TransferEngine.FlushResult okRes = engine.flush(t0 + 7000, opener, rw, null);
                     assertEquals(1, okRes.saved);
                     assertEquals(0, okRes.failed);
                     assertEquals(2, engine.snapshot(20).saved);
                 }
             }
-            System.out.println("TransferEngine + SmbComputer E2E Samba passed");
+
+            // 5. DEA-999 A/B/C multi-copy over real smbd: A already saved, B & C queued offline, restart, drop-after-write retry.
+            try (JdbcTransferStore store = new JdbcTransferStore(dbFile);
+                 SmbComputer rw = SmbComputer.open("127.0.0.1", smbPort, javax.net.SocketFactory.getDefault(),
+                         "images", smbShareRoot, smbUser, "synthetic".toCharArray(), "")) {
+                TransferEngine engine = new TransferEngine(store, 0L);
+                engine.enqueue(1001L, 1000L, "A", "1.png", "um", "um", t0 + 8000);
+                assertEquals(1, engine.flush(t0 + 8000, opener, rw, null).saved);
+                // Queue B and C offline (before restart).
+                engine.enqueue(1002L, 1000L, "B", "1.png", "um", "um", t0 + 8100);
+                engine.enqueue(1003L, 1000L, "C", "1.png", "um", "um", t0 + 8200);
+                assertEquals(2, engine.snapshot(20).waiting);
+            }
+            // Reopen after restart: write B, simulate lost ACK after writing C, then retry -> deduplicated in C, no 4th file.
+            try (JdbcTransferStore reopened = new JdbcTransferStore(dbFile);
+                 SmbComputer rw = SmbComputer.open("127.0.0.1", smbPort, javax.net.SocketFactory.getDefault(),
+                         "images", smbShareRoot, smbUser, "synthetic".toCharArray(), "")) {
+                TransferEngine engine = new TransferEngine(reopened, 0L);
+                final boolean[] dropOnce = {true};
+                TransferTarget dropOnC = (jobId, dir, name, sha, bytes, content) -> {
+                    TransferTarget.WriteReceipt r = rw.writeVerified(jobId, dir, name, sha, bytes, content);
+                    if ("C".equals(dir) && dropOnce[0]) {
+                        dropOnce[0] = false;
+                        throw new TransferTarget.TransferException(TransferTarget.FailureKind.OFFLINE, "写完后断线");
+                    }
+                    return r;
+                };
+                TransferEngine.FlushResult partial = engine.flush(t0 + 9000, opener, dropOnC, null);
+                assertTrue(partial.offline);
+                assertEquals(1, partial.saved);
+                assertEquals(1, engine.snapshot(20).waiting);
+
+                TransferEngine.FlushResult retry = engine.flush(t0 + 9500, opener, rw, null);
+                assertFalse(retry.offline);
+                assertEquals(1, retry.saved);
+                assertEquals(0, retry.failed);
+                assertEquals(5, engine.snapshot(20).saved);
+                assertEquals("A/1.png", reopened.findByEntryId(1001L).remotePath);
+                assertEquals("B/1.png", reopened.findByEntryId(1002L).remotePath);
+                assertEquals("C/1.png", reopened.findByEntryId(1003L).remotePath);
+            }
+            if (!verifyDiskRoot.isEmpty()) {
+                Path disk = Path.of(verifyDiskRoot);
+                for (String dir : List.of("A", "B", "C")) {
+                    Path file = disk.resolve(dir).resolve("1.png");
+                    assertTrue("Missing " + file, Files.isRegularFile(file));
+                    assertArrayEquals(multi, Files.readAllBytes(file));
+                    assertEquals(1L, Files.list(disk.resolve(dir)).count());
+                }
+            }
+            System.out.println("TransferEngine + SmbComputer E2E Samba (including DEA-999 A/B/C) passed");
         } finally {
             Files.deleteIfExists(dbFile.toPath());
             Files.deleteIfExists(tmp);

@@ -493,12 +493,17 @@ export function Transfer({
                     {(item.state === 'saved' || item.state === 'sending') && (
                       <small>
                         手机 ·{' '}
-                        {item.phoneRelativeDir == null
-                          ? '位置未记录'
-                          : item.phoneRelativeDir === ''
-                            ? '根目录'
-                            : formatRelativeDir(item.phoneRelativeDir)}
-                        {item.state === 'saved' &&
+                        {item.entryDeleted
+                          ? item.state === 'saved'
+                            ? '已从应用删除（电脑文件保留原位）'
+                            : '已从应用删除（传输中，若已写入将保留）'
+                          : item.phoneRelativeDir == null
+                            ? '位置未记录'
+                            : item.phoneRelativeDir === ''
+                              ? '根目录'
+                              : formatRelativeDir(item.phoneRelativeDir)}
+                        {!item.entryDeleted &&
+                          item.state === 'saved' &&
                           item.phoneRelativeDir != null &&
                           item.phoneRelativeDir !== item.relativeDir &&
                           '（电脑文件保留原位）'}

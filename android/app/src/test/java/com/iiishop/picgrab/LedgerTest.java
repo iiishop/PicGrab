@@ -123,6 +123,43 @@ public class LedgerTest {
         assertEquals(0, first("SELECT count(*) FROM pragma_foreign_key_check WHERE ?=1",1));
     }
 
+    @Test public void v3ToV4MigrationAndMultiCopyNonResurrection() throws Exception {
+        execute("PRAGMA foreign_keys=ON");
+        execute("INSERT INTO themes VALUES(7,'甲','甲',1)");
+        for (String sql : Ledger.DIRECTORY_V2) execute(sql);
+        execute("INSERT INTO subfolders VALUES(42,7,'头像','头像',2)");
+        discover();
+        execute(Ledger.ASSIGN,42,"copy",1);
+        execute(Ledger.EXCLUDE,1,7,99);
+        execute("INSERT INTO transfers VALUES(1,'pending',0)");
+        for (String sql : Ledger.DIRECTORY_V3) execute(sql);
+        execute("UPDATE themes SET sort_count=3 WHERE id=8");
+        execute("INSERT INTO root_deferrals VALUES(1,123)");
+        execute("INSERT INTO location_changes VALUES(1)");
+        for (String sql : Ledger.ENTRY_V4) execute(sql);
+
+        assertEquals(1, first("SELECT entry_id FROM photos WHERE media_id=?", 1));
+        assertEquals(8, first("SELECT assigned_directory_id FROM photos WHERE entry_id=?", 1));
+        assertEquals(3, first("SELECT sort_count FROM themes WHERE id=?", 8));
+        assertEquals(99, first("SELECT excluded_at_ms FROM photo_theme_exclusions WHERE media_id=?", 1));
+        assertEquals(0, first("SELECT undo FROM transfers WHERE entry_id=?", 1));
+        assertEquals(123, first("SELECT deferred_at_ms FROM root_deferrals WHERE entry_id=?", 1));
+        assertEquals(1, first("SELECT entry_id FROM location_changes WHERE entry_id=?", 1));
+        assertEquals(0, first("SELECT count(*) FROM pragma_foreign_key_check WHERE ?=1", 1));
+
+        // Duplicate twice in root -> 3 entries sharing media_id=1.
+        execute(Ledger.DUPLICATE_ENTRY, 1, "uri", "a_1.jpg", 10, 20, 220000, 300001, null, 300001);
+        execute(Ledger.DUPLICATE_ENTRY, 1, "uri", "a_1.jpg", 10, 20, 220000, 300002, null, 300002);
+        assertEquals(3, first("SELECT count(*) FROM photos WHERE media_id=? AND deleted_at_ms IS NULL", 1));
+        assertEquals(2, first("SELECT count(*) FROM photos WHERE assigned_directory_id IS NULL AND media_id=?", 1));
+
+        // Soft-delete all 3 entries -> directory count drops to 0 and rescan never resurrects.
+        execute("UPDATE photos SET deleted_at_ms=400000 WHERE media_id=?", 1);
+        assertEquals(0, first("SELECT count(*) FROM photos WHERE assigned_directory_id=? AND deleted_at_ms IS NULL", 8));
+        assertEquals(0, execute(Ledger.DISCOVER_MEDIA, 1, "uri", "a_1.jpg", 10, 20, 220000, 500000));
+        assertEquals(0, first("SELECT count(*) FROM photos WHERE deleted_at_ms IS NULL AND media_id=?", 1));
+    }
+
     @Test public void pathSafety() {
         assertEquals("青", Ledger.name(" 青 "));
         for (String name : new String[]{" ", ".", "..", "a..b", "a/b", "a\\b", "a:b"})

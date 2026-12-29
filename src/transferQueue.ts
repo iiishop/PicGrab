@@ -2,8 +2,10 @@ export type TransferState = 'waiting' | 'sending' | 'saved' | 'failed'
 
 export type TransferJobItem = {
   jobId: string
+  entryId: number
   mediaId: number
   phoneRelativeDir: string | null
+  entryDeleted?: boolean
   relativeDir: string
   fileName: string
   state: TransferState

@@ -41,7 +41,7 @@ final class PhotoStore extends SQLiteOpenHelper {
     private Set<Long> unavailable = Collections.emptySet();
 
     PhotoStore(Context context) {
-        super(context, new java.io.File(context.getNoBackupFilesDir(), "picgrab.db").getPath(), null, 3);
+        super(context, new java.io.File(context.getNoBackupFilesDir(), "picgrab.db").getPath(), null, 4);
         appContext = context.getApplicationContext();
         resolver = context.getContentResolver();
     }
@@ -49,16 +49,17 @@ final class PhotoStore extends SQLiteOpenHelper {
     @Override public void onConfigure(SQLiteDatabase db) { db.setForeignKeyConstraintsEnabled(true); }
     @Override public void onCreate(SQLiteDatabase db) {
         for (String sql : Ledger.SCHEMA) db.execSQL(sql);
-        onUpgrade(db, 1, 3);
+        onUpgrade(db, 1, 4);
     }
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        if (oldVersion < 1 || oldVersion > 2 || newVersion != 3) throw new IllegalStateException("数据库版本不兼容");
+        if (oldVersion < 1 || oldVersion > 3 || newVersion != 4) throw new IllegalStateException("数据库版本不兼容");
         if (oldVersion == 1) for (String sql : Ledger.DIRECTORY_V2) db.execSQL(sql);
-        for (String sql : Ledger.DIRECTORY_V3) db.execSQL(sql);
+        if (oldVersion <= 2) for (String sql : Ledger.DIRECTORY_V3) db.execSQL(sql);
+        for (String sql : Ledger.ENTRY_V4) db.execSQL(sql);
     }
 
     @Override public void onOpen(SQLiteDatabase db) {
-        db.execSQL("CREATE TABLE IF NOT EXISTS archive_paths(media_id INTEGER PRIMARY KEY REFERENCES photos)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS archive_paths(entry_id INTEGER PRIMARY KEY REFERENCES photos(entry_id))");
     }
 
     SQLiteDatabase db() { return getWritableDatabase(); }
@@ -104,12 +105,23 @@ final class PhotoStore extends SQLiteOpenHelper {
     // The discovery watermark says nothing about removals or restores.
     // Query the collection (which excludes trash), independently of path/date.
     private Set<Long> missingFromGallery() {
-        Map<String,Long> sources = new HashMap<>();
+        Map<String,List<Long>> sources = new HashMap<>();
         Set<Long> missing = new HashSet<>();
-        try (Cursor rows = db().rawQuery("SELECT media_id,stored_uri FROM photos WHERE assigned_directory_id IS NULL", null)) {
+        try (Cursor rows = db().rawQuery(
+                "SELECT entry_id,media_id,stored_uri FROM photos WHERE assigned_directory_id IS NULL AND deleted_at_ms IS NULL",
+                null)) {
             while (rows.moveToNext()) {
-                missing.add(rows.getLong(0));
-                sources.put(rows.isNull(1) ? rows.getString(0) : Uri.parse(rows.getString(1)).getLastPathSegment(), rows.getLong(0));
+                long entryId = rows.getLong(0);
+                String stored = rows.isNull(2) ? null : rows.getString(2);
+                if (stored != null && stored.startsWith("file://")) {
+                    String path = Uri.parse(stored).getPath();
+                    java.io.File file = path == null ? null : new java.io.File(path);
+                    if (file == null || !file.isFile() || file.length() <= 0L) missing.add(entryId);
+                    continue;
+                }
+                missing.add(entryId);
+                String galleryId = stored == null ? rows.getString(1) : Uri.parse(stored).getLastPathSegment();
+                sources.computeIfAbsent(galleryId, k -> new ArrayList<>()).add(entryId);
             }
         }
         List<String> ids = new ArrayList<>(sources.keySet());
@@ -119,7 +131,10 @@ final class PhotoStore extends SQLiteOpenHelper {
             try (Cursor rows = resolver.query(Media.EXTERNAL_CONTENT_URI, new String[]{Media._ID},
                     Media._ID + " IN (" + placeholders + ")", batch.toArray(new String[0]), null)) {
                 if (rows == null) throw new IllegalStateException("图库不可用");
-                while (rows.moveToNext()) missing.remove(sources.get(rows.getString(0)));
+                while (rows.moveToNext()) {
+                    List<Long> matched = sources.get(rows.getString(0));
+                    if (matched != null) missing.removeAll(matched);
+                }
             }
         }
         return Collections.unmodifiableSet(missing);
@@ -153,10 +168,11 @@ final class PhotoStore extends SQLiteOpenHelper {
         int deferred = 0;
         if (directory != null) {
             directory(directory);
-            photos = list(Ledger.PHOTO + "WHERE assigned_directory_id=?" + Ledger.ORDER, directory);
+            photos = list(Ledger.PHOTO + "WHERE assigned_directory_id=? AND deleted_at_ms IS NULL" + Ledger.ORDER, directory);
         }
         String query = directory == null ? Ledger.ROOT + Ledger.ORDER
-                : "SELECT media_id,deferred_at_ms AS deferredAtMs FROM root_deferrals";
+                : "SELECT d.entry_id,d.deferred_at_ms AS deferredAtMs FROM root_deferrals d " +
+                  "JOIN photos p ON p.entry_id=d.entry_id WHERE p.assigned_directory_id IS NULL AND p.deleted_at_ms IS NULL";
         try (Cursor rows = db().rawQuery(query, null)) {
             int column = rows.getColumnIndexOrThrow("deferredAtMs");
             while (rows.moveToNext()) {
@@ -245,8 +261,32 @@ final class PhotoStore extends SQLiteOpenHelper {
             db.endTransaction();
         }
         unavailable = next;
-        if (events != null) events.removeIf(photo -> unavailable.contains(photo.optLong("mediaId")));
+        if (events != null) events.removeIf(photo -> unavailable.contains(photo.optLong("entryId")));
         return added;
+    }
+
+    long registerDiscovered(long mediaId, String uri, String displayName, long width, long height,
+            long addedAtMs, long discoveredAtMs) {
+        SQLiteDatabase db = db();
+        try (SQLiteStatement media = db.compileStatement(Ledger.DISCOVER_MEDIA);
+             SQLiteStatement entry = db.compileStatement(Ledger.INSERT_ENTRY)) {
+            media.bindLong(1, mediaId);
+            media.bindString(2, uri);
+            media.bindString(3, displayName);
+            media.bindLong(4, width);
+            media.bindLong(5, height);
+            media.bindLong(6, addedAtMs);
+            media.bindLong(7, discoveredAtMs);
+            if (media.executeInsert() == -1) return -1;
+            entry.bindLong(1, mediaId);
+            entry.bindString(2, uri);
+            entry.bindString(3, displayName);
+            entry.bindLong(4, width);
+            entry.bindLong(5, height);
+            entry.bindLong(6, addedAtMs);
+            entry.bindLong(7, discoveredAtMs);
+            return entry.executeInsert();
+        }
     }
 
     private int discover(Scan window, List<JSObject> events) {
@@ -264,7 +304,8 @@ final class PhotoStore extends SQLiteOpenHelper {
         ShaftSession session = new ShaftSession();
         session.finishBaseline();
         try (Cursor c = resolver.query(Media.EXTERNAL_CONTENT_URI, columns, where, args, null);
-             SQLiteStatement insert = db().compileStatement(Ledger.DISCOVER)) {
+             SQLiteStatement insertMedia = db().compileStatement(Ledger.DISCOVER_MEDIA);
+             SQLiteStatement insertEntry = db().compileStatement(Ledger.INSERT_ENTRY)) {
             if (c == null) throw new IllegalStateException("图库不可用");
             while (c.moveToNext()) {
                 long added = Scan.added(c.getLong(9), c.getLong(10));
@@ -272,16 +313,29 @@ final class PhotoStore extends SQLiteOpenHelper {
                 if (!window.includes(added) || !session.accept(id, c.getString(1),
                         c.getString(2), c.getString(3), c.getInt(4) != 0, c.getLong(5))) continue;
                 boolean rotated = c.getInt(8) % 180 != 0;
-                insert.bindLong(1, id);
-                insert.bindString(2, ContentUris.withAppendedId(Media.EXTERNAL_CONTENT_URI, id).toString());
-                insert.bindString(3, c.getString(3));
-                insert.bindLong(4, c.getLong(rotated ? 7 : 6));
-                insert.bindLong(5, c.getLong(rotated ? 6 : 7));
-                insert.bindLong(6, added);
-                insert.bindLong(7, System.currentTimeMillis());
-                if (insert.executeInsert() == -1) continue;
+                String uri = ContentUris.withAppendedId(Media.EXTERNAL_CONTENT_URI, id).toString();
+                String name = c.getString(3);
+                long width = c.getLong(rotated ? 7 : 6);
+                long height = c.getLong(rotated ? 6 : 7);
+                long now = System.currentTimeMillis();
+                insertMedia.bindLong(1, id);
+                insertMedia.bindString(2, uri);
+                insertMedia.bindString(3, name);
+                insertMedia.bindLong(4, width);
+                insertMedia.bindLong(5, height);
+                insertMedia.bindLong(6, added);
+                insertMedia.bindLong(7, now);
+                if (insertMedia.executeInsert() == -1) continue;
+                insertEntry.bindLong(1, id);
+                insertEntry.bindString(2, uri);
+                insertEntry.bindString(3, name);
+                insertEntry.bindLong(4, width);
+                insertEntry.bindLong(5, height);
+                insertEntry.bindLong(6, added);
+                insertEntry.bindLong(7, now);
+                long entryId = insertEntry.executeInsert();
                 count++;
-                if (events != null) events.add(one(Ledger.PHOTO + "WHERE media_id=?", Long.toString(id)));
+                if (events != null) events.add(one(Ledger.PHOTO + "WHERE entry_id=?", Long.toString(entryId)));
             }
         }
         return count;
@@ -293,7 +347,7 @@ final class PhotoStore extends SQLiteOpenHelper {
         JSObject config = config();
         boolean hasInitial = !config.isNull("initialTimeMs");
         long initialTimeMs = hasInitial ? config.optLong("initialTimeMs") : 0L;
-        long ledgerCount = one("SELECT COUNT(*) AS total FROM photos").optLong("total", 0L);
+        long ledgerCount = one("SELECT COUNT(*) AS total FROM photos WHERE deleted_at_ms IS NULL").optLong("total", 0L);
 
         JSObject report = new JSObject();
         report.put("checkedAtMs", now);
