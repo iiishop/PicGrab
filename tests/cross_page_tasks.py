@@ -640,6 +640,148 @@ def exercise_background_and_restart(page, port: int):
     expect(page.locator(".recovery-bar")).to_have_count(0)
 
 
+def exercise_mid_batch_stay_on_source(page, port: int):
+    """Stay on source page while 1/6 commits (must stay 6, never resurrect #1 -> 7), and stay on 甲 while 1/6 undoes (must stay 0)."""
+    seed_page(page, port, show_dot=False)
+    session = page.context.new_cdp_session(page)
+    page.evaluate("""() => {
+        const origSort = __store.sortPhoto.bind(__store)
+        const origUndo = __store.undoMove.bind(__store)
+        window.__sortGates = []
+        window.__undoGates = []
+        __store.sortPhoto = async opts => {
+            if (opts.targetDirectoryId === __dirs.jiaId) {
+                await new Promise(resolve => window.__sortGates.push(resolve))
+            }
+            return origSort(opts)
+        }
+        __store.undoMove = async opts => {
+            await new Promise(resolve => window.__undoGates.push(resolve))
+            return origUndo(opts)
+        }
+    }""")
+
+    page.get_by_text("多选", exact=True).tap()
+    for i in range(6):
+        page.locator(".photo").nth(i).tap()
+    drag_selected_to_folder(page, session, "甲")
+    expect(page.locator(".photo")).to_have_count(6)
+
+    # Release 1 of 6 while staying on 根目录: 甲 becomes 1+5, 根目录 MUST remain 6 (never 7!).
+    page.wait_for_function("window.__sortGates.length > 0")
+    page.evaluate("window.__sortGates.shift()()")
+    expect(page.locator(".task-activity")).to_contain_text("批次 #1 · 归档到 甲（1/6）")
+    expect(page.locator(".directory-strip button").filter(has_text="甲")).to_contain_text("1+5")
+    page.wait_for_timeout(200)
+    expect(page.locator(".photo")).to_have_count(6)
+
+    # Finish remaining 5 -> open 甲 -> undo all 6 while staying on 甲!
+    for _ in range(5):
+        page.wait_for_function("window.__sortGates.length > 0")
+        page.evaluate("window.__sortGates.shift()()")
+    expect(page.locator("aside")).to_contain_text("6 张已归档到 甲")
+
+    page.locator(".directory-strip button").filter(has_text="甲").tap()
+    expect(page.locator(".directory-path")).to_have_text("甲")
+    expect(page.locator(".photo")).to_have_count(6)
+
+    page.locator("aside").get_by_text("撤销", exact=True).tap()
+    expect(page.locator(".photo")).to_have_count(0)
+    # Release 1 of 6 undos while staying on 甲: photo #1 MUST NOT pop back into 甲!
+    page.wait_for_function("window.__undoGates.length > 0")
+    page.evaluate("window.__undoGates.shift()()")
+    expect(page.locator(".task-activity")).to_contain_text("撤销批次 #1（1/6）")
+    page.wait_for_timeout(200)
+    expect(page.locator(".photo")).to_have_count(0)
+
+    for _ in range(5):
+        page.wait_for_function("window.__undoGates.length > 0")
+        page.evaluate("window.__undoGates.shift()()")
+    expect(page.locator(".task-activity")).to_have_count(0)
+    expect(page.locator(".photo")).to_have_count(0)
+    assert page.evaluate("async () => (await __store.listDirectoryPhotos({ directoryId: null })).photos.length") == 12
+
+
+def exercise_interrupted_undo_restart(page, port: int, undone_count: int, expected_phrase: str, expect_complete: bool):
+    """Cold restart mid-undo at 0/6, 2/6, and 6/6: verify exact recovery message, folder counts, and transfer queue."""
+    seed_page(page, port, show_dot=False)
+    session2 = page.context.new_cdp_session(page)
+    page.get_by_text("多选", exact=True).tap()
+    for i in range(6):
+        page.locator(".photo").nth(i).tap()
+    drag_selected_to_folder(page, session2, "甲")
+    expect(page.locator("aside")).to_contain_text("6 张已归档到 甲")
+
+    # Gate undoMove so undo interrupts right after `undone_count` entries commit!
+    page.evaluate(
+        """(limit) => {
+        const origUndo = __store.undoMove.bind(__store)
+        window.__undoSeen = 0
+        window.__undoDone = 0
+        __store.undoMove = async opts => {
+            window.__undoSeen++
+            if (window.__undoSeen <= limit) {
+                const res = await origUndo(opts)
+                window.__undoDone++
+                if (limit === 6 && window.__undoDone === 6) {
+                    // Snapshot persisted journal just before completion clears it to simulate crash right after 6th DB commit.
+                    window.__preClearJournal = localStorage.getItem('picgrab:inflight-tasks:v1')
+                }
+                return res
+            }
+            return new Promise(() => {})
+        }
+    }""",
+        undone_count,
+    )
+    page.locator("aside").get_by_text("撤销", exact=True).tap()
+    if undone_count < 6:
+        page.wait_for_function("limit => window.__undoSeen > limit", arg=undone_count)
+    else:
+        page.wait_for_function("window.__undoDone === 6 && !!window.__preClearJournal")
+    snapshot = page.evaluate(
+        """async () => ({
+        jiaIds: (await __store.listDirectoryPhotos({ directoryId: __dirs.jiaId })).photos.map(x => x.entryId),
+        transferWaiting: (await __computer.transferStatus()).waiting,
+        journal: localStorage.getItem('picgrab:inflight-tasks:v1') || window.__preClearJournal,
+    })"""
+    )
+    assert len(snapshot["jiaIds"]) == 6 - undone_count, snapshot
+    assert snapshot["transferWaiting"] == 6 - undone_count, snapshot
+    assert snapshot["journal"], "Expected persisted undo journal before restart"
+
+    page.add_init_script(f"window.__undoRestartSeed = {json.dumps(snapshot)};")
+    page.goto(f"http://127.0.0.1:{port}")
+    page.evaluate("""async () => {
+        const { picGrabStore: store } = await import('/src/native/picgrabPlugin.ts')
+        const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 240"><rect width="200" height="240" fill="#4a90d9"/></svg>'
+        const origInit = store.initialize.bind(store)
+        store.initialize = async opts => {
+            await origInit(opts)
+            await store.importDirectories({ paths: ['甲'] })
+            const dirs = (await store.listDirectories()).directories
+            const jiaId = dirs.find(d => d.relativePath === '甲').id
+            const now = Date.now(), minStart = now - (now % 60000)
+            for (let i = 1; i <= 12; i++) {
+                store.simulateSave({
+                    mediaId: i, addedAtMs: Math.min(now, minStart + (14 - i)), width: 200, height: 240,
+                    uri: 'data:image/svg+xml,' + encodeURIComponent(svg), displayName: 'p' + i + '.png',
+                })
+            }
+            for (const id of window.__undoRestartSeed.jiaIds) {
+                await store.sortPhoto({ entryId: id, targetDirectoryId: jiaId })
+            }
+            localStorage.setItem('picgrab:inflight-tasks:v1', window.__undoRestartSeed.journal)
+            return store.bootstrap()
+        }
+    }""")
+    page.locator(".primary").click()
+    expect(page.locator(".recovery-bar")).to_contain_text(expected_phrase)
+    assert ("确认完成" in page.locator(".recovery-bar").inner_text()) is expect_complete
+    expect(page.locator(".directory-strip button").filter(has_text="甲")).to_contain_text(str(6 - undone_count))
+    expect(page.locator(".photo")).to_have_count(6 + undone_count)
+
+
 if __name__ == "__main__":
     port = 5235
     server = subprocess.Popen(
@@ -688,11 +830,25 @@ if __name__ == "__main__":
                     vp.close()
                     print(f"VIDEO_SAVED={video_path}")
 
-                # 3. Conflict guards + partial failure retry + background/restart recovery.
-                for fn in (exercise_conflict_and_recovery, exercise_partial_failure_and_retry, exercise_background_and_restart):
+                # 3. Mid-batch stay-on-source + conflict guards + partial failure retry + background/restart recovery + interrupted undo (0/6, 2/6, 6/6).
+                for fn in (
+                    exercise_mid_batch_stay_on_source,
+                    exercise_conflict_and_recovery,
+                    exercise_partial_failure_and_retry,
+                    exercise_background_and_restart,
+                ):
                     p = browser.new_page(viewport=size, has_touch=True, is_mobile=True)
                     p.set_default_timeout(6000)
                     fn(p, port)
+                    p.close()
+                for undone_count, expected_phrase, expect_complete in [
+                    (0, "上次撤销已中断：批次 #1 的 6 张尚未撤销，仍留在 甲", False),
+                    (2, "上次中断已恢复：批次 #1（撤销批次 #1）已撤销 2 张，剩余 4 张仍留在 甲", False),
+                    (6, "上次撤销已确认完成：批次 #1（共 6 张已恢复到 根目录）", True),
+                ]:
+                    p = browser.new_page(viewport=size, has_touch=True, is_mobile=True)
+                    p.set_default_timeout(6000)
+                    exercise_interrupted_undo_restart(p, port, undone_count, expected_phrase, expect_complete)
                     p.close()
 
                 print("TIMING_SAMPLES=" + json.dumps(samples, ensure_ascii=False))

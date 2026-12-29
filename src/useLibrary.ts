@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { BatchReceipt, Scope } from './batch'
 import { picGrabStore as store, type Directory, type PicGrabState } from './native/picgrabPlugin'
-import { errorReason, sameScope, TaskCoordinator } from './taskCoordinator'
+import { errorReason, receiptRestoreDestination, sameScope, TaskCoordinator } from './taskCoordinator'
 
 export const reason = errorReason
 
@@ -138,8 +138,14 @@ export function useLibrary(hold: boolean, reading: boolean, reducedMotion = fals
       store,
       ttlMs: reducedMotion ? 3100 : 3500,
       callbacks: {
-        onCommitEntry: (task) => {
+        onCommitEntry: (task, receipt) => {
           const current = scopeRef.current
+          // Immediately prune succeeded departure from rawState so staying on the source page
+          // never resurrects already-committed items while remaining items are still in flight.
+          if (task.leavesSource && sameScope(task.sourceScope, current)) {
+            const removedId = receipt.photo.entryId
+            setRaw((old) => old && { ...old, photos: old.photos.filter((p) => p.entryId !== removedId) })
+          }
           if (
             (task.targetDirectoryId === current.directoryId && task.targetDeferred === current.deferred) ||
             (task.kind === 'copy' && current.directoryId === null && !current.deferred)
@@ -163,8 +169,18 @@ export function useLibrary(hold: boolean, reading: boolean, reducedMotion = fals
           if (!navPending.current) readSeq.current++
           void reconcileCurrentScope()
         },
-        onUndoEntry: () => {
-          void reconcileDirectoriesOnly()
+        onUndoEntry: (_task, receipt) => {
+          const current = scopeRef.current
+          const departedId = receiptDepartsScope(receipt, current)
+          if (departedId != null) {
+            setRaw((old) => old && { ...old, photos: old.photos.filter((p) => p.entryId !== departedId) })
+          }
+          const restoreDest = receiptRestoreDestination(receipt)
+          if (restoreDest && sameScope(restoreDest, current)) {
+            void reconcileCurrentScope()
+          } else {
+            void reconcileDirectoriesOnly()
+          }
         },
         onUndoSettled: (outcome) => {
           if (outcome.succeeded.length > 0) {
@@ -236,6 +252,9 @@ export function useLibrary(hold: boolean, reading: boolean, reducedMotion = fals
       setRaw((old) => old && { ...old, directories: dToken === dirSeq.current ? directories : old.directories, ...result })
       announce(0)
       report('')
+      if (coordinator.hasUnresolvedJournal()) {
+        void coordinator.reconcileInterrupted()
+      }
       if (reconcileAfterNav.current) {
         reconcileAfterNav.current = false
         void reconcileCurrentScope()
@@ -314,6 +333,11 @@ export function useLibrary(hold: boolean, reading: boolean, reducedMotion = fals
       const hidden = document.hidden
       coordinator.setHidden(hidden)
       if (!hidden && readyRef.current && !failed.current && !structLocked.current) {
+        if (coordinator.hasUnresolvedJournal()) {
+          void coordinator.reconcileInterrupted().then((recovered) => {
+            if (recovered.length) void reconcileCurrentScope({ allowInsert: !(hold || reading) })
+          })
+        }
         void reconcileCurrentScope({ allowInsert: !(hold || reading) })
       }
     }

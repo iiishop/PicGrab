@@ -465,3 +465,270 @@ test('cold restart mid-batch reconciles persisted journal against authoritative 
   assert.equal((await store.listDirectoryPhotos({ directoryId: null })).photos.length, 6)
   assert.equal(transfers.size, 6)
 })
+
+test('mid-batch projection keeps already-succeeded departures hidden on stale snapshots while revealing failed entries immediately', async (t) => {
+  const { store, directories, dir, rootPhotos, TaskCoordinator } = await setupFixture(t)
+  const jia = dir('甲')
+  const coord = new TaskCoordinator({ store, storage: null })
+
+  const selected = rootPhotos.slice(0, 6)
+  const gates = new Map()
+  const origSort = store.sortPhoto.bind(store)
+  store.sortPhoto = async (opts) => {
+    const gate = deferredPromise()
+    gates.set(opts.entryId, gate)
+    await gate.promise
+    if (opts.entryId === selected[1].entryId) throw new Error('模拟单张失败')
+    return origSort(opts)
+  }
+
+  const sub = coord.submitCommit({
+    photos: selected,
+    choice: { folder: jia },
+    sourceScope: root,
+    sourcePath: '根目录',
+    directories,
+    batch: true,
+  })
+
+  // Before any photo commits, stale 12-photo snapshot projects to 6.
+  assert.equal(coord.projectPhotos(rootPhotos, root).length, 6)
+
+  // Release #1 (succeeds): stale 12-photo snapshot MUST STILL project to 6 (never resurrects #1 -> 7!).
+  while (!gates.has(selected[0].entryId)) await Promise.resolve()
+  gates.get(selected[0].entryId).resolve()
+  await new Promise((r) => setTimeout(r, 10))
+  assert.equal(coord.projectPhotos(rootPhotos, root).length, 6)
+  assert.equal(coord.projectPhotos(rootPhotos, root).some((p) => p.entryId === selected[0].entryId), false)
+
+  // Release #2 (fails): failed #2 reappears immediately (6 -> 7) while succeeded #1 and pending #3..#6 stay hidden!
+  while (!gates.has(selected[1].entryId)) await Promise.resolve()
+  gates.get(selected[1].entryId).resolve()
+  await new Promise((r) => setTimeout(r, 10))
+  const afterFail = coord.projectPhotos(rootPhotos, root)
+  assert.equal(afterFail.length, 7)
+  assert.equal(afterFail.some((p) => p.entryId === selected[1].entryId), true)
+  assert.equal(afterFail.some((p) => p.entryId === selected[0].entryId), false)
+
+  // Finish remaining #3..#6.
+  for (const photo of selected.slice(2)) {
+    while (!gates.has(photo.entryId)) await Promise.resolve()
+    gates.get(photo.entryId).resolve()
+    await new Promise((r) => setTimeout(r, 5))
+  }
+  const outcome = await sub.promise
+  assert.equal(outcome.succeeded.length, 5)
+  assert.equal(outcome.failed.length, 1)
+
+  // Now verify undo projection while staying on 甲: releasing undo #1 MUST NOT resurrect it in stale 甲 snapshot!
+  const jiaSnapshot = (await store.listDirectoryPhotos({ directoryId: jia.id })).photos
+  assert.equal(jiaSnapshot.length, 5)
+  const undoGates = new Map()
+  const origUndo = store.undoMove.bind(store)
+  store.undoMove = async (opts) => {
+    const gate = deferredPromise()
+    undoGates.set(opts.entryId, gate)
+    await gate.promise
+    return origUndo(opts)
+  }
+  const receipt = coord.getSnapshot().receipts[0]
+  const undoSub = coord.submitUndo(receipt.id)
+  assert.equal(undoSub.accepted, true)
+  const jiaScope = { directoryId: jia.id, deferred: false }
+  assert.equal(coord.projectPhotos(jiaSnapshot, jiaScope).length, 0)
+
+  // Release first undo entry -> stale 5-photo 甲 snapshot MUST STILL project to 0!
+  while (!undoGates.has(receipt.entries[0].photo.entryId)) await Promise.resolve()
+  undoGates.get(receipt.entries[0].photo.entryId).resolve()
+  await new Promise((r) => setTimeout(r, 10))
+  assert.equal(coord.projectPhotos(jiaSnapshot, jiaScope).length, 0)
+
+  for (const entry of receipt.entries.slice(1)) {
+    while (!undoGates.has(entry.photo.entryId)) await Promise.resolve()
+    undoGates.get(entry.photo.entryId).resolve()
+    await new Promise((r) => setTimeout(r, 5))
+  }
+  await undoSub.promise
+  assert.equal((await store.listDirectoryPhotos({ directoryId: jia.id })).photos.length, 0)
+  assert.equal((await store.listDirectoryPhotos({ directoryId: null })).photos.length, 12)
+})
+
+test('interrupted undo recovery accurately distinguishes 0/6, partial 2/6, and full 6/6 with transfers, covers all undo types, and keeps journal on read errors', async (t) => {
+  // 1. Move undo interrupted at 0/6, 2/6, and 6/6 + DB read error retention.
+  for (const undoneTarget of [0, 2, 6]) {
+    const { store, directories, dir, rootPhotos, transfers, TaskCoordinator } = await setupFixture(t)
+    const jia = dir('甲')
+    const storage = memoryStorage()
+    const coord1 = new TaskCoordinator({ store, storage })
+    const selected = rootPhotos.slice(0, 6)
+    await coord1.submitCommit({
+      photos: selected,
+      choice: { folder: jia },
+      sourceScope: root,
+      sourcePath: '根目录',
+      directories,
+      batch: true,
+    }).promise
+    assert.equal(transfers.size, 6)
+
+    const halt = deferredPromise()
+    let undoCalls = 0
+    const origUndo = store.undoMove.bind(store)
+    store.undoMove = async (opts) => {
+      undoCalls++
+      if (undoCalls <= undoneTarget) return origUndo(opts)
+      await halt.promise
+      return origUndo(opts)
+    }
+
+    const receipt = coord1.getSnapshot().receipts[0]
+    coord1.submitUndo(receipt.id)
+    if (undoneTarget < 6) {
+      while (undoCalls <= undoneTarget) await new Promise((r) => setTimeout(r, 5))
+    } else {
+      // Wait for all 6 writes to commit before simulating crash right before journal clear.
+      while (transfers.size > 0) await new Promise((r) => setTimeout(r, 5))
+      // Snapshot journal with all 6 marked completed to simulate crash before clear.
+      if (!storage.getItem('picgrab:inflight-tasks:v1')) {
+        storage.setItem(
+          'picgrab:inflight-tasks:v1',
+          JSON.stringify([
+            {
+              id: 99,
+              batchNo: 1,
+              kind: 'undo',
+              title: '撤销批次 #1',
+              sourceScope: root,
+              sourcePath: '根目录',
+              targetDirectoryId: null,
+              targetDeferred: false,
+              undoOriginPath: '甲',
+              undoEntries: selected.map((p) => ({
+                kind: 'move',
+                entryId: p.entryId,
+                fromDirectoryId: jia.id,
+                toDirectoryId: null,
+                toDeferred: false,
+              })),
+              entryIds: selected.map((p) => p.entryId),
+              completedEntryIds: selected.map((p) => p.entryId),
+              startedAtMs: Date.now(),
+            },
+          ]),
+        )
+      }
+    }
+    store.undoMove = origUndo
+
+    // Verify transfer queue matches exact committed undo count before boot recovery.
+    assert.equal(transfers.size, 6 - undoneTarget)
+
+    // Test read-error resilience on the 0/6 case: journal MUST be kept when store read fails!
+    const coord2 = new TaskCoordinator({ store, storage })
+    if (undoneTarget === 0) {
+      const origList = store.listDirectoryPhotos.bind(store)
+      store.listDirectoryPhotos = async () => {
+        throw new Error('模拟启动读库失败')
+      }
+      const failedBoot = await coord2.reconcileInterrupted()
+      assert.equal(failedBoot.length, 0)
+      assert.equal(coord2.hasUnresolvedJournal(), true)
+      assert.ok(storage.getItem('picgrab:inflight-tasks:v1'))
+      store.listDirectoryPhotos = origList
+    }
+
+    const recoveries = await coord2.reconcileInterrupted()
+    assert.equal(recoveries.length, 1)
+    assert.equal(recoveries[0].confirmedCount, undoneTarget)
+    assert.equal(recoveries[0].remainingCount, 6 - undoneTarget)
+    assert.equal(coord2.hasUnresolvedJournal(), false)
+    assert.equal(storage.getItem('picgrab:inflight-tasks:v1'), null)
+    if (undoneTarget === 0) {
+      assert.match(recoveries[0].summary, /尚未撤销，仍留在 甲/)
+      assert.doesNotMatch(recoveries[0].summary, /确认完成/)
+    } else if (undoneTarget === 2) {
+      assert.match(recoveries[0].summary, /已撤销 2 张，剩余 4 张仍留在 甲/)
+    } else {
+      assert.match(recoveries[0].summary, /上次撤销已确认完成.*共 6 张已恢复到 根目录/)
+    }
+  }
+
+  // 2. Copy, delete, and defer undo interruptions (1/2 committed, 1/2 remaining).
+  {
+    const { store, directories, rootPhotos, TaskCoordinator } = await setupFixture(t)
+    const storage = memoryStorage()
+    const coord = new TaskCoordinator({ store, storage })
+    const pair = rootPhotos.slice(0, 2)
+
+    // Copy undo interrupted at 1/2.
+    await coord.submitCommit({
+      photos: pair,
+      choice: { action: 'copy' },
+      sourceScope: root,
+      sourcePath: '根目录',
+      directories,
+      batch: true,
+    }).promise
+    const origUndoDup = store.undoDuplicatePhoto.bind(store)
+    let dupCalls = 0
+    store.undoDuplicatePhoto = async (opts) => {
+      dupCalls++
+      if (dupCalls === 1) return origUndoDup(opts)
+      await deferredPromise().promise
+    }
+    coord.submitUndo(coord.getSnapshot().receipts[0].id)
+    while (dupCalls < 2) await new Promise((r) => setTimeout(r, 5))
+    store.undoDuplicatePhoto = origUndoDup
+    const copyRec = await new TaskCoordinator({ store, storage }).reconcileInterrupted()
+    assert.equal(copyRec[0].confirmedCount, 1)
+    assert.equal(copyRec[0].remainingCount, 1)
+
+    // Delete undo interrupted at 1/2.
+    const coordDel = new TaskCoordinator({ store, storage })
+    const delPair = rootPhotos.slice(2, 4)
+    await coordDel.submitCommit({
+      photos: delPair,
+      choice: { action: 'delete' },
+      sourceScope: root,
+      sourcePath: '根目录',
+      directories,
+      batch: true,
+    }).promise
+    const origUndoDel = store.undoDeletePhoto.bind(store)
+    let delCalls = 0
+    store.undoDeletePhoto = async (opts) => {
+      delCalls++
+      if (delCalls === 1) return origUndoDel(opts)
+      await deferredPromise().promise
+    }
+    coordDel.submitUndo(coordDel.getSnapshot().receipts[0].id)
+    while (delCalls < 2) await new Promise((r) => setTimeout(r, 5))
+    store.undoDeletePhoto = origUndoDel
+    const delRec = await new TaskCoordinator({ store, storage }).reconcileInterrupted()
+    assert.equal(delRec[0].confirmedCount, 1)
+    assert.equal(delRec[0].remainingCount, 1)
+
+    // Defer undo interrupted at 0/2.
+    const coordDef = new TaskCoordinator({ store, storage })
+    const defPair = rootPhotos.slice(4, 6)
+    await coordDef.submitCommit({
+      photos: defPair,
+      choice: {},
+      sourceScope: root,
+      sourcePath: '根目录',
+      directories,
+      batch: true,
+    }).promise
+    const origRestore = store.restoreDeferredPhoto.bind(store)
+    store.restoreDeferredPhoto = async () => {
+      await deferredPromise().promise
+    }
+    coordDef.submitUndo(coordDef.getSnapshot().receipts[0].id)
+    await new Promise((r) => setTimeout(r, 10))
+    store.restoreDeferredPhoto = origRestore
+    const defRec = await new TaskCoordinator({ store, storage }).reconcileInterrupted()
+    assert.equal(defRec[0].confirmedCount, 0)
+    assert.equal(defRec[0].remainingCount, 2)
+    assert.doesNotMatch(defRec[0].summary, /确认完成/)
+  }
+})

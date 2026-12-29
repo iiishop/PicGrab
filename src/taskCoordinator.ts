@@ -31,6 +31,7 @@ export type ActiveTask = {
   batch: boolean
   choice?: SortChoice
   undoOfBatchNo?: number
+  undoOriginPath?: string
   retryOfBatchNo?: number
 }
 
@@ -103,6 +104,34 @@ export type TaskStorage = {
   removeItem(key: string): void
 }
 
+type PersistedUndoEntry =
+  | {
+      kind: 'move'
+      entryId: number
+      fromDirectoryId: number | null
+      toDirectoryId: number | null
+      toDeferred: boolean
+    }
+  | {
+      kind: 'copy'
+      entryId: number
+      sourceEntryId: number
+    }
+  | {
+      kind: 'delete'
+      entryId: number
+      toDirectoryId: number | null
+      toDeferred: boolean
+    }
+  | {
+      kind: 'defer'
+      entryId: number
+    }
+  | {
+      kind: 'restore'
+      entryId: number
+    }
+
 type PersistedTaskRecord = {
   id: number
   batchNo: number
@@ -112,6 +141,8 @@ type PersistedTaskRecord = {
   sourcePath: string
   targetDirectoryId: number | null
   targetDeferred: boolean
+  undoOriginPath?: string
+  undoEntries?: PersistedUndoEntry[]
   entryIds: number[]
   completedEntryIds: number[]
   startedAtMs: number
@@ -372,7 +403,9 @@ function receiptDepartureEntryId(r: BatchReceipt): number {
   return r.kind === 'copy' ? r.createdEntryId : r.photo.entryId
 }
 
-function receiptRestoreDestination(r: BatchReceipt): { directoryId: number | null; deferred: boolean } | null {
+export function receiptRestoreDestination(
+  r: BatchReceipt,
+): { directoryId: number | null; deferred: boolean } | null {
   switch (r.kind) {
     case 'move':
       return { directoryId: r.move.fromDirectoryId, deferred: r.move.wasDeferred }
@@ -384,6 +417,36 @@ function receiptRestoreDestination(r: BatchReceipt): { directoryId: number | nul
       return { directoryId: null, deferred: true }
     case 'copy':
       return null
+  }
+}
+
+function serializeUndoEntry(r: BatchReceipt): PersistedUndoEntry {
+  switch (r.kind) {
+    case 'move':
+      return {
+        kind: 'move',
+        entryId: r.photo.entryId,
+        fromDirectoryId: r.move.toDirectoryId,
+        toDirectoryId: r.move.fromDirectoryId,
+        toDeferred: r.move.wasDeferred,
+      }
+    case 'copy':
+      return {
+        kind: 'copy',
+        entryId: r.createdEntryId,
+        sourceEntryId: r.photo.entryId,
+      }
+    case 'delete':
+      return {
+        kind: 'delete',
+        entryId: r.photo.entryId,
+        toDirectoryId: r.deleteReceipt.fromDirectoryId,
+        toDeferred: r.deleteReceipt.wasDeferred,
+      }
+    case 'defer':
+      return { kind: 'defer', entryId: r.photo.entryId }
+    case 'restore':
+      return { kind: 'restore', entryId: r.photo.entryId }
   }
 }
 
@@ -411,6 +474,7 @@ export class TaskCoordinator {
   private receipts: CompletedReceipt[] = []
   private failedTasks: FailedTask[] = []
   private recoveries: InterruptedRecovery[] = []
+  private unresolvedJournal: PersistedTaskRecord[] = []
   private listeners = new Set<() => void>()
   private cachedSnapshot: TaskSnapshot | null = null
 
@@ -593,7 +657,9 @@ export class TaskCoordinator {
     for (const task of this.activeTasks) {
       if (task.kind === 'undo') {
         for (const entry of task.entries) {
-          if (entry.state !== 'pending' && entry.state !== 'running') continue
+          // Keep pending, running, AND already-succeeded departures hidden until the batch settles
+          // so stale snapshots never resurrect departed entries mid-batch; failed entries reappear immediately.
+          if (entry.state === 'failed') continue
           if (!entry.receipt) continue
           const departScope = receiptDepartureScope(entry.receipt)
           if (departScope && sameScope(departScope, scope)) {
@@ -602,7 +668,7 @@ export class TaskCoordinator {
         }
       } else if (task.leavesSource && sameScope(task.sourceScope, scope)) {
         for (const entry of task.entries) {
-          if (entry.state === 'pending' || entry.state === 'running') {
+          if (entry.state !== 'failed') {
             hiddenIds.add(entry.photo.entryId)
           }
         }
@@ -612,14 +678,14 @@ export class TaskCoordinator {
     return rawPhotos.filter((p) => !hiddenIds.has(p.entryId))
   }
 
+  hasUnresolvedJournal() {
+    return this.unresolvedJournal.length > 0
+  }
+
   private persistJournal() {
     if (!this.storage) return
     try {
-      if (!this.activeTasks.length) {
-        this.storage.removeItem(STORAGE_KEY)
-        return
-      }
-      const records: PersistedTaskRecord[] = this.activeTasks.map((task) => ({
+      const activeRecords: PersistedTaskRecord[] = this.activeTasks.map((task) => ({
         id: task.id,
         batchNo: task.batchNo,
         kind: task.kind,
@@ -628,13 +694,23 @@ export class TaskCoordinator {
         sourcePath: task.sourcePath,
         targetDirectoryId: task.targetDirectoryId,
         targetDeferred: task.targetDeferred,
+        undoOriginPath: task.undoOriginPath,
+        undoEntries:
+          task.kind === 'undo'
+            ? task.entries.flatMap((e) => (e.receipt ? [serializeUndoEntry(e.receipt)] : []))
+            : undefined,
         entryIds: task.entries.map((e) => e.photo.entryId),
         completedEntryIds: task.entries
           .filter((e) => e.state === 'succeeded')
-          .map((e) => e.photo.entryId),
+          .map((e) => (task.kind === 'undo' && e.receipt?.kind === 'copy' ? e.receipt.createdEntryId : e.photo.entryId)),
         startedAtMs: task.startedAtMs,
       }))
-      this.storage.setItem(STORAGE_KEY, JSON.stringify(records))
+      const combined = [...this.unresolvedJournal, ...activeRecords]
+      if (!combined.length) {
+        this.storage.removeItem(STORAGE_KEY)
+        return
+      }
+      this.storage.setItem(STORAGE_KEY, JSON.stringify(combined))
     } catch {
       // Never block task execution on storage quota or private mode failures.
     }
@@ -645,71 +721,160 @@ export class TaskCoordinator {
     let raw: string | null = null
     try {
       raw = this.storage.getItem(STORAGE_KEY)
-      this.storage.removeItem(STORAGE_KEY)
     } catch {
       return []
     }
-    if (!raw) return []
+    if (!raw) {
+      this.unresolvedJournal = []
+      return []
+    }
     let records: PersistedTaskRecord[]
     try {
       const parsed = JSON.parse(raw)
-      if (!Array.isArray(parsed)) return []
+      if (!Array.isArray(parsed)) {
+        this.unresolvedJournal = []
+        this.persistJournal()
+        return []
+      }
       records = parsed
     } catch {
+      this.unresolvedJournal = []
+      this.persistJournal()
       return []
     }
+
+    const activeIds = new Set(this.activeTasks.map((t) => t.id))
+    const scopeCache = new Map<string, Set<number>>()
+    const readScopeIds = async (scope: Scope): Promise<Set<number>> => {
+      const key = `${scope.directoryId ?? 'root'}:${scope.deferred ? 1 : 0}`
+      const cached = scopeCache.get(key)
+      if (cached) return cached
+      const res = await this.store.listDirectoryPhotos({
+        directoryId: scope.directoryId,
+        includeDeferred: scope.deferred,
+      })
+      const visible = scope.deferred ? res.photos.filter((p) => p.deferredAtMs != null) : res.photos
+      const ids = new Set(visible.map((p) => p.entryId))
+      scopeCache.set(key, ids)
+      return ids
+    }
+
+    let cachedDirectories: Directory[] | null = null
+    const readDirectories = async () => {
+      if (!cachedDirectories) cachedDirectories = (await this.store.listDirectories()).directories
+      return cachedDirectories
+    }
+
     const found: InterruptedRecovery[] = []
+    const nextUnresolved: PersistedTaskRecord[] = []
+
     for (const rec of records) {
-      if (!rec || !Array.isArray(rec.entryIds) || !rec.entryIds.length) continue
+      if (!rec || activeIds.has(rec.id)) continue
+      if (!Array.isArray(rec.entryIds) || !rec.entryIds.length) continue
       if (rec.batchNo > this.nextBatchNo) this.nextBatchNo = rec.batchNo
       const idSet = new Set<number>(rec.entryIds)
       let confirmedCount = 0
       let remainingCount = 0
+      let summary = ''
       try {
-        const srcRes = await this.store.listDirectoryPhotos({
-          directoryId: rec.sourceScope.directoryId,
-          includeDeferred: rec.sourceScope.deferred,
-        })
-        const srcVisible = rec.sourceScope.deferred
-          ? srcRes.photos.filter((p) => p.deferredAtMs != null)
-          : srcRes.photos
-        const srcIds = new Set(srcVisible.map((p) => p.entryId))
-
-        if (rec.kind === 'copy') {
+        if (rec.kind === 'undo') {
+          const completedSet = new Set<number>(rec.completedEntryIds ?? [])
+          if (Array.isArray(rec.undoEntries) && rec.undoEntries.length > 0) {
+            for (const item of rec.undoEntries) {
+              if (item.kind === 'move') {
+                const beforeIds = await readScopeIds({ directoryId: item.fromDirectoryId, deferred: false })
+                const afterIds = await readScopeIds({
+                  directoryId: item.toDirectoryId,
+                  deferred: item.toDeferred,
+                })
+                if (afterIds.has(item.entryId) && !beforeIds.has(item.entryId)) confirmedCount++
+                else if (beforeIds.has(item.entryId)) remainingCount++
+              } else if (item.kind === 'copy') {
+                const rootIds = await readScopeIds({ directoryId: null, deferred: false })
+                if (rootIds.has(item.entryId)) {
+                  remainingCount++
+                } else {
+                  const srcIds = await readScopeIds(rec.sourceScope)
+                  if (srcIds.has(item.sourceEntryId) || completedSet.has(item.entryId)) confirmedCount++
+                }
+              } else if (item.kind === 'delete') {
+                const afterIds = await readScopeIds({
+                  directoryId: item.toDirectoryId,
+                  deferred: item.toDeferred,
+                })
+                if (afterIds.has(item.entryId)) {
+                  confirmedCount++
+                } else {
+                  const dirs = await readDirectories()
+                  const rootIds = await readScopeIds({ directoryId: null, deferred: false })
+                  const targetExists =
+                    item.toDirectoryId == null || dirs.some((d) => d.id === item.toDirectoryId)
+                  if (targetExists && (dirs.length > 0 || rootIds.size > 0 || afterIds.size > 0)) {
+                    remainingCount++
+                  }
+                }
+              } else if (item.kind === 'defer') {
+                const beforeIds = await readScopeIds({ directoryId: null, deferred: true })
+                const afterIds = await readScopeIds({ directoryId: null, deferred: false })
+                if (afterIds.has(item.entryId) && !beforeIds.has(item.entryId)) confirmedCount++
+                else if (beforeIds.has(item.entryId)) remainingCount++
+              } else if (item.kind === 'restore') {
+                const beforeIds = await readScopeIds({ directoryId: null, deferred: false })
+                const afterIds = await readScopeIds({ directoryId: null, deferred: true })
+                if (afterIds.has(item.entryId) && !beforeIds.has(item.entryId)) confirmedCount++
+                else if (beforeIds.has(item.entryId)) remainingCount++
+              }
+            }
+          } else {
+            // Fallback for minimal undo records: items actually back in restore scope are confirmed.
+            const restoreIds = await readScopeIds(rec.sourceScope)
+            confirmedCount = [...idSet].filter((id) => restoreIds.has(id)).length
+            remainingCount = Math.max(0, idSet.size - confirmedCount)
+          }
+          if (confirmedCount === 0 && remainingCount === 0) continue
+          const originPath = rec.undoOriginPath || '目标目录'
+          const restorePath = rec.sourcePath || '原目录'
+          summary =
+            confirmedCount > 0 && remainingCount > 0
+              ? `上次中断已恢复：批次 #${rec.batchNo}（${rec.title}）已撤销 ${confirmedCount} 张，剩余 ${remainingCount} 张仍留在 ${originPath}`
+              : confirmedCount > 0
+                ? `上次撤销已确认完成：批次 #${rec.batchNo}（共 ${confirmedCount} 张已恢复到 ${restorePath}）`
+                : `上次撤销已中断：批次 #${rec.batchNo} 的 ${remainingCount} 张尚未撤销，仍留在 ${originPath}`
+        } else if (rec.kind === 'copy') {
+          const srcIds = await readScopeIds(rec.sourceScope)
           const present = [...idSet].filter((id) => srcIds.has(id)).length
           if (present === 0) continue
           confirmedCount = Math.min(rec.completedEntryIds?.length ?? 0, idSet.size)
           remainingCount = Math.max(0, idSet.size - confirmedCount)
         } else if (rec.kind === 'delete') {
+          const srcIds = await readScopeIds(rec.sourceScope)
           remainingCount = [...idSet].filter((id) => srcIds.has(id)).length
           confirmedCount = Math.max(0, idSet.size - remainingCount)
           if (remainingCount === 0 && (rec.completedEntryIds?.length ?? 0) === 0) continue
-        } else if (rec.kind === 'undo') {
-          remainingCount = [...idSet].filter((id) => srcIds.has(id)).length
-          confirmedCount = Math.max(0, idSet.size - remainingCount)
         } else {
           // sort / return / defer / restore
-          const dstRes = await this.store.listDirectoryPhotos({
+          const srcIds = await readScopeIds(rec.sourceScope)
+          const dstIds = await readScopeIds({
             directoryId: rec.targetDirectoryId,
-            includeDeferred: rec.targetDeferred,
+            deferred: rec.targetDeferred,
           })
-          const dstVisible = rec.targetDeferred
-            ? dstRes.photos.filter((p) => p.deferredAtMs != null)
-            : dstRes.photos
-          const dstIds = new Set(dstVisible.map((p) => p.entryId))
-          confirmedCount = [...idSet].filter((id) => dstIds.has(id)).length
+          confirmedCount = [...idSet].filter((id) => dstIds.has(id) && !srcIds.has(id)).length
           remainingCount = [...idSet].filter((id) => srcIds.has(id)).length
           if (confirmedCount === 0 && remainingCount === 0) continue
         }
       } catch {
+        // Preserve record in storage when reading the store fails so retry/resume can verify later.
+        nextUnresolved.push(rec)
         continue
       }
-      const summary =
-        confirmedCount > 0 && remainingCount > 0
-          ? `上次中断已恢复：批次 #${rec.batchNo}（${rec.title}）已确认 ${confirmedCount} 张，剩余 ${remainingCount} 张留在 ${rec.sourcePath}`
-          : confirmedCount > 0
-            ? `上次任务已确认完成：批次 #${rec.batchNo}（${rec.title}，共 ${confirmedCount} 张）`
-            : `上次处理已中断：批次 #${rec.batchNo} 的 ${remainingCount} 张仍留在 ${rec.sourcePath}`
+      if (!summary) {
+        summary =
+          confirmedCount > 0 && remainingCount > 0
+            ? `上次中断已恢复：批次 #${rec.batchNo}（${rec.title}）已确认 ${confirmedCount} 张，剩余 ${remainingCount} 张留在 ${rec.sourcePath}`
+            : confirmedCount > 0
+              ? `上次任务已确认完成：批次 #${rec.batchNo}（${rec.title}，共 ${confirmedCount} 张）`
+              : `上次处理已中断：批次 #${rec.batchNo} 的 ${remainingCount} 张仍留在 ${rec.sourcePath}`
+      }
       found.push({
         batchNo: rec.batchNo,
         kind: rec.kind,
@@ -721,6 +886,10 @@ export class TaskCoordinator {
         summary,
       })
     }
+
+    this.unresolvedJournal = nextUnresolved
+    this.persistJournal()
+
     if (found.length) {
       this.recoveries = [...found, ...this.recoveries]
       this.emit()
@@ -988,6 +1157,16 @@ export class TaskCoordinator {
     this.receipts = this.receipts.filter((r) => r.id !== receiptId)
 
     const id = ++this.nextId
+    const firstKind = receipt.entries[0]?.kind
+    const undoOriginPath =
+      receipt.targetPath ??
+      (firstKind === 'copy'
+        ? '根目录'
+        : firstKind === 'defer'
+          ? '暂不分拣'
+          : firstKind === 'delete'
+            ? '已移除列表'
+            : receipt.sourcePath)
     const task: ActiveTask = {
       id,
       batchNo: receipt.batchNo,
@@ -1007,6 +1186,7 @@ export class TaskCoordinator {
       startedAtMs: this.now(),
       batch: receipt.entries.length > 1,
       undoOfBatchNo: receipt.batchNo,
+      undoOriginPath,
     }
 
     this.activeTasks = [...this.activeTasks, task]
@@ -1131,6 +1311,7 @@ export class TaskCoordinator {
     this.receipts = []
     this.failedTasks = []
     this.recoveries = []
+    this.unresolvedJournal = []
     this.persistJournal()
     this.emit()
   }
