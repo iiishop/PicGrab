@@ -190,14 +190,25 @@ export function createMockPicGrabStore(sources: SourcePhoto[] = []) {
     async undoExcludePhoto({ mediaId, themeId }) { excluded.delete(mediaId + ':' + themeId) },
     async archivePhoto({ mediaId, subfolderId }) {
       const row = photo(mediaId)
-      if (!folders.some(item => item.id === subfolderId)) throw new Error('目录不存在')
+      const folder = folders.find(item => item.id === subfolderId)
+      if (!folder) throw new Error('目录不存在')
       if (row.assignedSubfolderId !== null && row.assignedSubfolderId !== subfolderId) throw new Error('图片已归档')
       row.assignedSubfolderId = subfolderId
       row.storedUri = row.uri
+      const parent = themes.find(item => item.id === folder.themeId)
+      const rel = parent ? parent.relativePath + '/' + folder.name : folder.name
+      const hook = (globalThis as {
+        __picgrabMockTransfer?: { enqueue(m: number, d: string, f: string): void; cancel(m: number): void }
+      }).__picgrabMockTransfer
+      hook?.enqueue(mediaId, rel, row.displayName)
     },
     async undoArchivePhoto({ mediaId }) {
       const row = photo(mediaId)
       row.assignedSubfolderId = row.storedUri = null
+      const hook = (globalThis as {
+        __picgrabMockTransfer?: { enqueue(m: number, d: string, f: string): void; cancel(m: number): void }
+      }).__picgrabMockTransfer
+      hook?.cancel(mediaId)
     },
     async diagnoseScan() {
       const now = Date.now()

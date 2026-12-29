@@ -151,6 +151,15 @@ final class TransferStore extends SQLiteOpenHelper implements TransferEngine.Sto
         return getWritableDatabase().update("transfer_jobs", v, "state='failed'", null);
     }
 
+    @Override public int pauseWaitingForTargetChange(long nowMs) {
+        ContentValues v = new ContentValues();
+        v.put("state", TransferLedger.STATE_FAILED);
+        v.put("last_error", "电脑目标已更换，请确认后手动重试");
+        v.put("last_error_code", "TARGET_CHANGED");
+        v.put("updated_at_ms", nowMs);
+        return getWritableDatabase().update("transfer_jobs", v, "state IN ('waiting','sending')", null);
+    }
+
     @Override public TransferEngine.Snapshot snapshot(int itemLimit) {
         int waiting = 0, sending = 0, saved = 0, failed = 0;
         Long nextEligible = null;

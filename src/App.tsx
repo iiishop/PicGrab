@@ -5,6 +5,7 @@ import { Create, TimeForm, type Creation } from './Forms'
 import { Folders, type Path } from './Folders'
 import { Gallery, Preview, src, type Source, type Press } from './Gallery'
 import { picGrabStore as store, type Subfolder, type Theme, type PicGrabPhoto } from './native/picgrabPlugin'
+import type { ComputerDraft } from './native/computer'
 import { Transfer } from './Transfer'
 import { Sorter } from './Sorter'
 import { useLibrary, reason } from './useLibrary'
@@ -15,7 +16,7 @@ let sequence = 0
 export default function App() {
   const [tab, switchTab] = useState<'inbox' | 'folders' | 'transfer'>('inbox')
   const inbox = tab === 'inbox'
-  const [computerDraft, setComputerDraft] = useState<string>()
+  const [computerDraft, setComputerDraft] = useState<ComputerDraft>()
   const [savingComputer, setSavingComputer] = useState(false)
   const [path, go] = useState<Path>()
   const [source, preview] = useState<Source>()
@@ -269,6 +270,22 @@ export default function App() {
             setDraft={setComputerDraft}
             saving={savingComputer}
             setSaving={setSavingComputer}
+            onImportDirectories={async (paths) => {
+              let added = 0
+              let err: string | undefined
+              await run(
+                async () => {
+                  const res = await store.importDirectories({ paths })
+                  added = res.addedCount
+                  await refresh()
+                },
+                (msg) => {
+                  err = typeof msg === 'string' ? msg : '导入失败'
+                },
+              )
+              if (err) throw new Error(err)
+              return added
+            }}
           />
         </div>
         <nav aria-label="主导航">

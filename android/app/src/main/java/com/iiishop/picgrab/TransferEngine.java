@@ -100,6 +100,7 @@ final class TransferEngine {
         void markSaved(String jobId, String remotePath, long nowMs);
         void markWaitingOffline(String jobId, String errorMessage, String errorCode, long nowMs);
         void markFailed(String jobId, String errorMessage, String errorCode, long nowMs);
+        int pauseWaitingForTargetChange(long nowMs);
         int retryFailed(long nowMs);
         Snapshot snapshot(int itemLimit);
     }
@@ -167,6 +168,14 @@ final class TransferEngine {
 
     synchronized int retryFailed(long nowMs) {
         return store.retryFailed(nowMs);
+    }
+
+    synchronized int pauseWaitingForTargetChange(long nowMs) {
+        return store.pauseWaitingForTargetChange(nowMs);
+    }
+
+    synchronized boolean hasEligibleWaiting(long nowMs) {
+        return !store.listEligibleWaiting(nowMs).isEmpty();
     }
 
     synchronized Snapshot snapshot(int itemLimit) {

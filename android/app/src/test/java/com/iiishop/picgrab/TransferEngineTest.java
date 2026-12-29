@@ -173,6 +173,17 @@ public class TransferEngineTest {
             }
         }
 
+        @Override public int pauseWaitingForTargetChange(long nowMs) {
+            try (PreparedStatement ps = db.prepareStatement(
+                    "UPDATE transfer_jobs SET state='failed',last_error='电脑目标已更换，请确认后手动重试'," +
+                    "last_error_code='TARGET_CHANGED',updated_at_ms=? WHERE state IN ('waiting','sending')")) {
+                ps.setLong(1, nowMs);
+                return ps.executeUpdate();
+            } catch (SQLException e) {
+                throw new RuntimeException(e);
+            }
+        }
+
         @Override public TransferEngine.Snapshot snapshot(int itemLimit) {
             int waiting = 0, sending = 0, saved = 0, failed = 0;
             Long nextEligible = null;
@@ -446,6 +457,97 @@ public class TransferEngineTest {
             TransferEngine.Snapshot ok = engine.snapshot(20);
             assertEquals(1, ok.saved);
             assertEquals(0, ok.failed);
+        }
+    }
+
+    @Test public void changingTargetComputerPausesPendingJobsSoTheyNeverFlowToWrongPc() throws Exception {
+        File dbFile = temp.newFile("transfer_target_change.db");
+        long t0 = 4_000_000L;
+        try (JdbcTransferStore store = new JdbcTransferStore(dbFile)) {
+            TransferEngine engine = new TransferEngine(store, 0L);
+            engine.enqueue(401L, "收藏/角色/甲/立绘", "stay.png", "u1", "u1", t0);
+            assertEquals(1, engine.pauseWaitingForTargetChange(t0 + 100));
+            TransferEngine.Snapshot paused = engine.snapshot(10);
+            assertEquals(0, paused.waiting);
+            assertEquals(1, paused.failed);
+            assertEquals("TARGET_CHANGED", paused.items.get(0).lastErrorCode);
+            assertFalse(engine.hasEligibleWaiting(t0 + 500));
+        }
+    }
+
+    /**
+     * End-to-end integration harness run inside an isolated Samba namespace (127.0.0.1:1445):
+     * real on-disk SQLite TransferEngine (across restart) + real SmbComputer + real smbd.
+     */
+    public static void main(String[] args) throws Exception {
+        Path tmp = Files.createTempDirectory("picgrab-e2e-queue-");
+        File dbFile = tmp.resolve("transfer_queue.db").toFile();
+        try {
+            String jia = "收藏/角色/甲/立绘";
+            String yi = "收藏/角色/乙/立绘";
+            byte[] img1 = "e2e-synthetic-alpha-image-payload".getBytes(StandardCharsets.UTF_8);
+            byte[] img2 = "e2e-synthetic-beta-undone-payload".getBytes(StandardCharsets.UTF_8);
+            byte[] img3 = "e2e-synthetic-gamma-denied-payload".getBytes(StandardCharsets.UTF_8);
+            Map<String, byte[]> local = new HashMap<>();
+            local.put("u1", img1);
+            local.put("u2", img2);
+            local.put("u3", img3);
+            TransferTarget.ContentOpener opener = (s, o) -> new ByteArrayInputStream(local.get(s));
+
+            // 1. Read 4-level directories from real smbd.
+            try (SmbComputer pc = SmbComputer.open("127.0.0.1", 1445, javax.net.SocketFactory.getDefault(),
+                    "images", "root", "root", "synthetic".toCharArray(), "")) {
+                List<String> dirs = pc.listDirectories();
+                assertTrue(dirs.containsAll(Arrays.asList(jia, yi)));
+            }
+
+            // 2. Offline sort 2 images into 甲/立绘, undo 1 within 3s, close DB (simulate restart).
+            long t0 = 5_000_000L;
+            try (JdbcTransferStore store = new JdbcTransferStore(dbFile)) {
+                TransferEngine engine = new TransferEngine(store, 3500L);
+                engine.enqueue(901L, jia, "e2e_1.png", "u1", "u1", t0);
+                engine.enqueue(902L, jia, "e2e_2.png", "u2", "u2", t0 + 500);
+                assertTrue(engine.cancelForUndo(902L));
+                assertEquals(1, engine.snapshot(20).waiting);
+            }
+
+            // 3. Reopen DB after restart, connect to real smbd, flush -> strictly 1 verified file in 甲/立绘.
+            try (JdbcTransferStore reopened = new JdbcTransferStore(dbFile);
+                 SmbComputer pc = SmbComputer.open("127.0.0.1", 1445, javax.net.SocketFactory.getDefault(),
+                         "images", "root", "root", "synthetic".toCharArray(), "")) {
+                TransferEngine engine = new TransferEngine(reopened, 3500L);
+                TransferEngine.FlushResult res = engine.flush(t0 + 5000, opener, pc, null);
+                assertFalse(res.offline);
+                assertEquals(1, res.saved);
+                assertEquals(0, res.failed);
+                assertEquals(jia + "/e2e_1.png", engine.snapshot(20).items.get(0).remotePath);
+            }
+
+            // 4. Write to readonly share -> fails cleanly with ACCESS_DENIED, saved stays 1, retry on writable share succeeds.
+            try (JdbcTransferStore reopened = new JdbcTransferStore(dbFile)) {
+                TransferEngine engine = new TransferEngine(reopened, 0L);
+                engine.enqueue(903L, jia, "e2e_3.png", "u3", "u3", t0 + 6000);
+                try (SmbComputer ro = SmbComputer.open("127.0.0.1", 1445, javax.net.SocketFactory.getDefault(),
+                        "readonly", "root", "root", "synthetic".toCharArray(), "")) {
+                    TransferEngine.FlushResult roRes = engine.flush(t0 + 6000, opener, ro, null);
+                    assertEquals(0, roRes.saved);
+                    assertEquals(1, roRes.failed);
+                    assertEquals(1, engine.snapshot(20).failed);
+                    assertEquals(1, engine.snapshot(20).saved);
+                }
+                assertEquals(1, engine.retryFailed(t0 + 7000));
+                try (SmbComputer rw = SmbComputer.open("127.0.0.1", 1445, javax.net.SocketFactory.getDefault(),
+                        "images", "root", "root", "synthetic".toCharArray(), "")) {
+                    TransferEngine.FlushResult okRes = engine.flush(t0 + 7000, opener, rw, null);
+                    assertEquals(1, okRes.saved);
+                    assertEquals(0, okRes.failed);
+                    assertEquals(2, engine.snapshot(20).saved);
+                }
+            }
+            System.out.println("TransferEngine + SmbComputer E2E Samba passed");
+        } finally {
+            Files.deleteIfExists(dbFile.toPath());
+            Files.deleteIfExists(tmp);
         }
     }
 }

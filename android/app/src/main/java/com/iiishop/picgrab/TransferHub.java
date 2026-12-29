@@ -19,6 +19,7 @@ final class TransferHub {
     private final ContentResolver resolver;
     private final TransferStore store;
     private final TransferEngine engine;
+    private volatile Runnable onQueueChanged;
 
     private TransferHub(Context appContext) {
         resolver = appContext.getContentResolver();
@@ -37,21 +38,47 @@ final class TransferHub {
         }
     }
 
+    void setOnQueueChanged(Runnable callback) {
+        onQueueChanged = callback;
+    }
+
+    private void notifyChanged() {
+        Runnable cb = onQueueChanged;
+        if (cb != null) cb.run();
+    }
+
     TransferEngine.Job enqueue(long mediaId, String relativeDir, String fileName,
             String storedUri, String sourceUri) {
-        return engine.enqueue(mediaId, relativeDir, fileName, storedUri, sourceUri, System.currentTimeMillis());
+        TransferEngine.Job job = engine.enqueue(
+                mediaId, relativeDir, fileName, storedUri, sourceUri, System.currentTimeMillis());
+        notifyChanged();
+        return job;
     }
 
     boolean cancelForUndo(long mediaId) {
-        return engine.cancelForUndo(mediaId);
+        boolean cancelled = engine.cancelForUndo(mediaId);
+        if (cancelled) notifyChanged();
+        return cancelled;
     }
 
     int recoverOnBoot() {
         return engine.recoverOnBoot(System.currentTimeMillis());
     }
 
+    int pauseWaitingForTargetChange() {
+        int count = engine.pauseWaitingForTargetChange(System.currentTimeMillis());
+        if (count > 0) notifyChanged();
+        return count;
+    }
+
+    boolean hasEligibleWaiting() {
+        return engine.hasEligibleWaiting(System.currentTimeMillis());
+    }
+
     int retryFailed() {
-        return engine.retryFailed(System.currentTimeMillis());
+        int count = engine.retryFailed(System.currentTimeMillis());
+        if (count > 0) notifyChanged();
+        return count;
     }
 
     TransferEngine.Snapshot snapshot(int itemLimit) {
