@@ -1,16 +1,11 @@
-import { registerPlugin, type PluginListenerHandle } from '@capacitor/core'
 import { useEffect, useState } from 'react'
 
 import { Crane } from './Crane'
 import { Gallery } from './Gallery'
 import { appendPhoto, type Photo } from './layout'
 
-export const watcher = registerPlugin<{
-  start(): Promise<void>
-  stop(): Promise<void>
-  addListener(event: 'shaftSaved', handler: (image: Photo) => void): Promise<PluginListenerHandle>
-  addListener(event: 'watchFailed', handler: () => void): Promise<PluginListenerHandle>
-}>('ShaftWatcher')
+import { watcher } from './native/picgrabPlugin'
+export { watcher }
 
 export function ShaftMonitor({ android }: { android: boolean }) {
   const [active, setActive] = useState(false)

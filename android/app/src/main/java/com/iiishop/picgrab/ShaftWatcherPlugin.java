@@ -35,6 +35,13 @@ public class ShaftWatcherPlugin extends Plugin {
     // Session mutations and queries run on Capacitor's serial plugin thread.
     private ContentObserver observer;
     private ShaftSession session;
+    private PhotoStore store;
+    private Archives archives;
+
+    @Override public void load() {
+        store = new PhotoStore(getContext());
+        archives = new Archives(getContext(), store);
+    }
 
     private boolean hasAccess() {
         String permission = Build.VERSION.SDK_INT >= 33
@@ -48,7 +55,8 @@ public class ShaftWatcherPlugin extends Plugin {
         if (sdk < 29) {
             call.reject("监听需要 Android 10 或更高版本");
         } else if (hasAccess()) {
-            begin(call);
+            if ("start".equals(call.getMethodName())) begin(call);
+            else open(call);
         } else {
             requestPermissionForAlias(sdk >= 34 ? "images" : sdk == 33 ? "photos" : "legacy",
                     call, "afterPermission");
@@ -58,10 +66,10 @@ public class ShaftWatcherPlugin extends Plugin {
     @PermissionCallback
     private void afterPermission(PluginCall call) {
         if (!hasAccess()) {
-            call.reject("请在系统设置中允许访问所有照片，才能识别新保存的图片");
+            call.reject("请在系统设置中允许访问所有照片，才能识别新保存的图片", "PERMISSION");
             return;
         }
-        bridge.execute(() -> begin(call));
+        bridge.execute(() -> start(call));
     }
 
     private void begin(PluginCall call) {
@@ -70,13 +78,8 @@ public class ShaftWatcherPlugin extends Plugin {
             return;
         }
         session = new ShaftSession();
-        observer = new ContentObserver(new Handler(Looper.myLooper())) {
-            @Override public void onChange(boolean selfChange) {
-                if (observer == this) refresh();
-            }
-        };
         try {
-            resolver().registerContentObserver(IMAGES, true, observer);
+            observe();
             scan();
             session.finishBaseline();
             call.resolve();
@@ -115,6 +118,15 @@ public class ShaftWatcherPlugin extends Plugin {
         if (observer == null) return;
         try {
             if (!hasAccess()) throw new SecurityException();
+            if (session == null) {
+                JSObject config = store.config();
+                Scan window = Scan.event(config.optLong("initialTimeMs"), config.optLong("lastScanEndMs"),
+                        System.currentTimeMillis());
+                java.util.List<JSObject> events = new java.util.ArrayList<>();
+                store.apply(window, events);
+                for (JSObject photo : events) notifyListeners("shaftSaved", photo);
+                return;
+            }
             scan();
         } catch (RuntimeException failure) {
             close();
@@ -127,7 +139,7 @@ public class ShaftWatcherPlugin extends Plugin {
     }
 
     @Override protected void handleOnDestroy() {
-        bridge.execute(this::close);
+        bridge.execute(() -> { close(); store.close(); });
     }
 
     @PluginMethod
@@ -136,9 +148,160 @@ public class ShaftWatcherPlugin extends Plugin {
         call.resolve();
     }
 
+    // Register before querying so changes during the transaction are queued.
+    private void observe() {
+        observer = new ContentObserver(new Handler(Looper.myLooper())) {
+            @Override public void onChange(boolean selfChange) {
+                if (observer == this) refresh();
+            }
+        };
+        resolver().registerContentObserver(IMAGES, true, observer);
+    }
+
     private void close() {
         if (observer != null) resolver().unregisterContentObserver(observer);
         observer = null;
         session = null;
+    }
+
+    private interface Action {
+        JSObject run() throws java.io.IOException;
+    }
+
+    private void run(PluginCall call, Action action) {
+        try {
+            JSObject data = action.run();
+            if (data == null) call.resolve();
+            else call.resolve(data);
+        } catch (android.database.sqlite.SQLiteConstraintException e) {
+            call.reject("目录重名或关联记录不存在", "CONSTRAINT");
+        } catch (IllegalArgumentException e) {
+            call.reject(e.getMessage(), "INVALID");
+        } catch (SecurityException e) {
+            call.reject("请允许访问所有照片", "PERMISSION");
+        } catch (Exception e) {
+            call.reject("图库或存储操作失败，请检查权限和可用空间后重试", "STORAGE");
+        }
+    }
+
+    private static long number(PluginCall call, String key) {
+        Object value = call.getData().opt(key);
+        if (!(value instanceof Number) || ((Number) value).doubleValue() != ((Number) value).longValue())
+            throw new IllegalArgumentException("参数无效");
+        return ((Number) value).longValue();
+    }
+
+    private static String id(PluginCall call, String key) {
+        long value = number(call, key);
+        if (value <= 0) throw new IllegalArgumentException("编号无效");
+        return Long.toString(value);
+    }
+
+    private void open(PluginCall call) {
+        run(call, () -> {
+            JSObject config = store.config();
+            boolean first = config.isNull("initialTimeMs");
+            if (!first && "initialize".equals(call.getMethodName()))
+                throw new IllegalArgumentException("已经初始化");
+            archives.recover();
+            close();
+            try {
+                observe();
+                long now = System.currentTimeMillis();
+                Scan window = first ? Scan.initialize(number(call, "initialTimeMs"), now)
+                        : Scan.boot(config.optLong("initialTimeMs"), config.optLong("lastScanEndMs"), now);
+                store.apply(window, null);
+                return store.state(true);
+            } catch (RuntimeException error) {
+                close();
+                throw error;
+            }
+        });
+    }
+
+    @PluginMethod public void bootstrap(PluginCall call) {
+        try {
+            if (store.config().isNull("initialTimeMs")) call.resolve(store.state(false));
+            else start(call);
+        } catch (RuntimeException e) {
+            call.reject("无法读取配置", "STORAGE");
+        }
+    }
+
+    @PluginMethod public void initialize(PluginCall call) { start(call); }
+
+    @PluginMethod public void updateInitialTime(PluginCall call) {
+        run(call, () -> {
+            JSObject config = store.config();
+            if (config.isNull("initialTimeMs")) throw new IllegalArgumentException("请先设置初始时间");
+            Scan window = Scan.change(config.optLong("initialTimeMs"), config.optLong("lastScanEndMs"),
+                    number(call, "newInitialTimeMs"));
+            if (window.scan && !hasAccess()) throw new SecurityException();
+            int added = store.apply(window, null);
+            return new JSObject().put("scanned", window.scan).put("addedCount", added);
+        });
+    }
+
+    @PluginMethod public void listThemes(PluginCall call) {
+        run(call, () -> new JSObject().put("themes", store.themes()));
+    }
+
+    @PluginMethod public void createTheme(PluginCall call) {
+        run(call, () -> store.create(null, call.getString("name")));
+    }
+
+    @PluginMethod public void setActiveTheme(PluginCall call) {
+        run(call, () -> {
+            store.db().execSQL("UPDATE app_config SET active_theme_id=?", new Object[]{id(call, "themeId")});
+            return null;
+        });
+    }
+
+    @PluginMethod public void listSubfolders(PluginCall call) {
+        run(call, () -> new JSObject().put("subfolders", store.list(Ledger.FOLDERS, id(call, "themeId"))));
+    }
+
+    @PluginMethod public void createSubfolder(PluginCall call) {
+        run(call, () -> store.create(id(call, "themeId"), call.getString("name")));
+    }
+
+    @PluginMethod public void listInboxPhotos(PluginCall call) {
+        run(call, () -> new JSObject().put("photos", store.list(Ledger.INBOX,
+                call.getData().isNull("themeId") ? "0" : id(call, "themeId"))));
+    }
+
+    @PluginMethod public void listSubfolderPhotos(PluginCall call) {
+        run(call, () -> new JSObject().put("photos", store.list(Ledger.ARCHIVED, id(call, "subfolderId"))));
+    }
+
+    @PluginMethod public void excludePhoto(PluginCall call) {
+        run(call, () -> {
+            store.db().execSQL(Ledger.EXCLUDE, new Object[]{id(call, "mediaId"), id(call, "themeId"),
+                    System.currentTimeMillis()});
+            return null;
+        });
+    }
+
+    @PluginMethod public void undoExcludePhoto(PluginCall call) {
+        run(call, () -> {
+            store.db().execSQL(Ledger.UNEXCLUDE, new Object[]{id(call, "mediaId"), id(call, "themeId")});
+            return null;
+        });
+    }
+
+    @PluginMethod public void archivePhoto(PluginCall call) {
+        run(call, () -> {
+            if (!hasAccess()) throw new SecurityException();
+            archives.archive(id(call, "mediaId"), id(call, "subfolderId"));
+            return null;
+        });
+    }
+
+    @PluginMethod public void undoArchivePhoto(PluginCall call) {
+        run(call, () -> {
+            if (!hasAccess()) throw new SecurityException();
+            archives.undo(id(call, "mediaId"));
+            return null;
+        });
     }
 }

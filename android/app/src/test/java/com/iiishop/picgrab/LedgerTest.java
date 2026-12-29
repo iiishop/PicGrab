@@ -1,0 +1,116 @@
+package com.iiishop.picgrab;
+
+import static org.junit.Assert.*;
+import java.sql.*;
+import org.junit.*;
+
+public class LedgerTest {
+    private Connection db;
+
+    @Before public void open() throws Exception {
+        db = DriverManager.getConnection("jdbc:sqlite::memory:");
+        for (String sql : Ledger.SCHEMA) execute(sql);
+    }
+
+    @After public void close() throws Exception { db.close(); }
+
+    private int execute(String sql, Object... values) throws SQLException {
+        try (PreparedStatement s = db.prepareStatement(sql)) {
+            for (int i = 0; i < values.length; i++) s.setObject(i + 1, values[i]);
+            return s.executeUpdate();
+        }
+    }
+
+    private int first(String sql, int id) throws SQLException {
+        try (PreparedStatement s = db.prepareStatement(sql)) {
+            s.setInt(1, id);
+            try (ResultSet rows = s.executeQuery()) {
+                return rows.next() ? rows.getInt(1) : -1;
+            }
+        }
+    }
+
+    @Test public void windowsAndPendingOverlap() throws Exception {
+        Scan initial = Scan.initialize(121999, 240123);
+        assertEquals(120000, initial.from);
+        assertEquals(240123, initial.watermark);
+        assertEquals(180123, Scan.boot(initial.from, initial.watermark, 300000).from);
+        Scan event = Scan.event(initial.from, initial.watermark, 300000);
+        assertEquals(240123, event.watermark);
+        assertEquals(Scan.Commit.NONE, event.commit);
+        assertEquals(Scan.Commit.WATERMARK, initial.commit);
+        assertEquals(220000, Scan.added(220, 5));
+        assertEquals(220000, Scan.added(0, 220));
+        ShaftSession rows = new ShaftSession();
+        rows.finishBaseline();
+        assertFalse(rows.accept(1, ShaftSession.OWNER, ShaftSession.DIRECTORY, "a_1.jpg", true, 1));
+        assertTrue(rows.accept(1, ShaftSession.OWNER, ShaftSession.DIRECTORY, "a_1.jpg", false, 1));
+        assertEquals(1, discover());
+        assertEquals(0, discover());
+        assertEquals(1, first(Ledger.INBOX, 0));
+    }
+
+    private int discover() throws SQLException {
+        return execute(Ledger.DISCOVER, 1,"uri","a_1.jpg",10,20,220000,300000);
+    }
+
+    @Test public void settingsOnlyScanEarlierAndKeepWatermark() {
+        Scan earlier = Scan.change(120000, 240123, 65000);
+        assertEquals(60000, earlier.from);
+        assertEquals(120000, earlier.to);
+        assertEquals(240123, earlier.watermark);
+        assertEquals(Scan.Commit.INITIAL_ONLY, earlier.commit);
+        assertFalse(Scan.change(120000,240123,120999).scan);
+        Scan later = Scan.change(120000,240123,300001);
+        assertFalse(later.scan);
+        assertEquals(240123, later.watermark);
+        assertEquals(300000, Scan.boot(later.initial, later.watermark, 310000).from);
+    }
+
+    @Test public void exclusionsArchiveUndoAndFolderOrder() throws Exception {
+        execute("INSERT INTO themes VALUES (1,'A','a',1),(2,'B','b',2)");
+        execute("INSERT INTO subfolders VALUES (1,1,'X','x',5),(2,1,'Y','y',9),(3,2,'X','x',6)");
+        assertEquals(2, first(Ledger.FOLDERS, 1));
+        assertThrows(SQLException.class, () -> execute("INSERT INTO themes VALUES (3,'a','a',2)"));
+        discover();
+        execute(Ledger.EXCLUDE,1,1,10);
+        assertEquals(-1, first(Ledger.INBOX,1));
+        assertEquals(1, first(Ledger.INBOX,2));
+        execute(Ledger.UNEXCLUDE,1,1);
+        assertEquals(1, first(Ledger.INBOX,1));
+        execute(Ledger.ASSIGN,1,"copy",1);
+        assertEquals(0, discover());
+        for (int i = 0; i <= 2; i++) assertEquals(-1, first(Ledger.INBOX,i));
+        assertEquals(1, first(Ledger.ARCHIVED,1));
+        execute(Ledger.UNASSIGN,1);
+        assertEquals(1, first(Ledger.INBOX,2));
+    }
+
+    @Test public void pathSafety() {
+        assertEquals("青", Ledger.name(" 青 "));
+        for (String name : new String[]{" ", ".", "..", "a..b", "a/b", "a\\b", "a:b"})
+            assertThrows(IllegalArgumentException.class, () -> Ledger.name(name));
+    }
+
+    @Test public void failedScanRollsBackPhotosAndWatermark() throws Exception {
+        execute(Ledger.CONFIG, 60000, 120000);
+        db.setAutoCommit(false);
+        discover();
+        execute(Ledger.CONFIG, 60000, 240000);
+        db.rollback();
+        assertEquals(-1, first(Ledger.INBOX,0));
+        assertEquals(120000, first("SELECT last_scan_end_ms FROM app_config WHERE id=?",1));
+    }
+
+    @Test public void onlyWholeSecondsInsideClosedIntervalQualify() {
+        Scan boot = Scan.boot(0, 240123, 300100);
+        assertFalse(boot.includes(180000));
+        assertTrue(boot.includes(181000));
+        assertTrue(boot.includes(300000));
+        assertFalse(boot.includes(301000));
+        Scan earlier = Scan.change(120000, 240123, 60000);
+        assertTrue(earlier.includes(60000));
+        assertTrue(earlier.includes(120000));
+        assertFalse(Scan.change(120000, 240123, 120000).includes(120000));
+    }
+}
