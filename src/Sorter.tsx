@@ -111,8 +111,7 @@ function light(
   animation.onfinish = animation.oncancel = () => layer.remove()
 }
 
-function gather(glow: HTMLElement) {
-  const { left, width, top } = glow.getBoundingClientRect()
+function gather({ left, width, top }: DOMRect) {
   light(
     'gather',
     { x: left + width / 2, y: top + 55 },
@@ -125,9 +124,15 @@ function gather(glow: HTMLElement) {
   )
 }
 
-function depart(image: HTMLElement, goal: HTMLElement, archive: boolean, reduced: boolean) {
-  const s = center(image),
-    d = center(goal)
+function depart(
+  image: HTMLElement,
+  goal: HTMLElement,
+  archive: boolean,
+  reduced: boolean,
+  s: Point,
+  rect: DOMRect,
+) {
+  const d = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }
   function copy(node: HTMLElement, p: Point) {
     const clone = node.cloneNode(true) as HTMLElement
     clone.setAttribute('aria-hidden', 'true')
@@ -154,7 +159,6 @@ function depart(image: HTMLElement, goal: HTMLElement, archive: boolean, reduced
   const row = goal.classList.contains('dock-item')
   const zone = goal.classList.contains('top-zone')
   if (row) {
-    const rect = goal.getBoundingClientRect()
     Object.assign(drop.style, {
       left: 'auto',
       right: '0',
@@ -166,7 +170,6 @@ function depart(image: HTMLElement, goal: HTMLElement, archive: boolean, reduced
       scale: String(rect.width / dockWidth),
     })
   } else if (zone) {
-    const rect = goal.getBoundingClientRect()
     Object.assign(drop.style, {
       left: rect.left + 'px',
       top: rect.top + 'px',
@@ -243,8 +246,6 @@ export function Sorter({ press, path, bottom, folders, directories, close, creat
   const [dockEngaged, setDockEngaged] = useState(false)
   const [mode, show] = useState<'drag' | 'tap' | 'list' | 'more'>(id < 0 ? 'list' : 'drag')
   const [hover, highlight] = useState<Target>()
-  const [writing, write] = useState(false),
-    [slow, wait] = useState(false)
   const viewport = useRef({ w: innerWidth, h: innerHeight })
   const locked = useRef(false),
     active = useRef(id >= 0)
@@ -307,19 +308,24 @@ export function Sorter({ press, path, bottom, folders, directories, close, creat
     if (goal.classList.contains('dock-item') && !reduced) {
       goal.animate([{ scale: '1' }, { scale: '1.055' }, { scale: '1' }], { duration: 175 })
     }
-    write(true)
-    const timer = window.setTimeout(() => wait(true), 200)
+    // Capture geometry before the portal unmounts. Confirmation must never
+    // close a later gesture or show a success animation for a failed write.
+    const image = pile.current ?? pic.current
+    const startPoint = image && center(image)
+    const target = goal.getBoundingClientRect()
+    const rect = glow?.getBoundingClientRect()
     commit({ folder: t.folder, action: t.action }, (success) => {
-      clearTimeout(timer)
       if (success) {
-        const image = pile.current ?? pic.current
-        if (image && goal.isConnected && !document.hidden) {
+        if (image && startPoint && !document.hidden && !document.querySelector('.sort')) {
           const fly = !!t.folder || t.action === 'copy'
-          if (mode === 'drag' && fly && !reduced && glow) {
-            gather(glow)
-            const rect = glow.getBoundingClientRect()
+          if (mode === 'drag' && fly && !reduced && rect) {
+            gather(rect)
             const from = { x: rect.x + rect.width / 2, y: rect.y + 55 }
-            const path = arc(from, center(goal), center(image))
+            const path = arc(
+              from,
+              { x: target.x + target.width / 2, y: target.y + target.height / 2 },
+              startPoint,
+            )
             light(
               'trail',
               from,
@@ -331,9 +337,8 @@ export function Sorter({ press, path, bottom, folders, directories, close, creat
               100,
             )
           }
-          depart(image, goal, fly, reduced)
+          depart(image, goal, fly, reduced, startPoint, target)
         }
-        close()
       } else {
         locked.current = false
         cancel()
@@ -487,20 +492,8 @@ export function Sorter({ press, path, bottom, folders, directories, close, creat
   const selection = mode === 'drag' ? hover : undefined
   const parent =
     selection?.angle === 0 ? snapshot.find((d) => d.id === selection.folder?.parentId) : undefined
-  const showDragTopZones = fromLongPress && mode === 'drag' && !writing
-  const prompt = slow
-    ? hover?.action === 'copy'
-      ? '正在复制…'
-      : hover?.action === 'delete'
-        ? '正在删除…'
-        : hover?.folder
-          ? '正在归档…'
-          : '正在处理…'
-    : hover
-      ? ''
-      : mode === 'drag'
-        ? '拖到去处，松手确认'
-        : '点选去处，点空白取消'
+  const showDragTopZones = fromLongPress && mode === 'drag'
+  const prompt = hover ? '' : mode === 'drag' ? '拖到去处，松手确认' : '点选去处，点空白取消'
   if (list && layout) rows.push(layout.targets.at(-1)!)
   return createPortal(
     <div className="veil sort" inert={covered} onContextMenu={(e) => e.preventDefault()}>
@@ -568,14 +561,12 @@ export function Sorter({ press, path, bottom, folders, directories, close, creat
             ) : (
               <header>
                 <strong aria-live="polite">{prompt}</strong>
-                {!writing && (
-                  <button onClick={() => (folders.length ? show('list') : create())}>
-                    {folders.length ? '列表' : '新建文件夹'}
-                  </button>
-                )}
+                <button onClick={() => (folders.length ? show('list') : create())}>
+                  {folders.length ? '列表' : '新建文件夹'}
+                </button>
               </header>
             )}
-            {fromLongPress && mode === 'tap' && !writing && zones.length > 0 && (
+            {fromLongPress && mode === 'tap' && zones.length > 0 && (
               <div className="top-zones-tap" aria-label="临时投放区">
                 {zones.map((z) => (
                   <button
@@ -631,7 +622,7 @@ export function Sorter({ press, path, bottom, folders, directories, close, creat
             {layout.targets.map((t) => {
               const on = hover === t
               return (
-                <div className="spoke" key={t.angle} style={{ ...pos(t), opacity: writing && !on ? 0 : 1 }}>
+                <div className="spoke" key={t.angle} style={pos(t)}>
                   {!reduced && (
                     <svg
                       className="neck"
@@ -658,11 +649,9 @@ export function Sorter({ press, path, bottom, folders, directories, close, creat
                 </div>
               )
             })}
-            {!writing && (
-              <button className="cancel" hidden={!!selection} onClick={() => cancel()}>
-                取消
-              </button>
-            )}
+            <button className="cancel" hidden={!!selection} onClick={() => cancel()}>
+              取消
+            </button>
           </>
         )}
         {layout && list && (
@@ -673,8 +662,8 @@ export function Sorter({ press, path, bottom, folders, directories, close, creat
               ) : (
                 <img className="mini" ref={pic} src={src(photo)} alt="" />
               )}
-              <strong>{slow ? prompt : path}</strong>
-              <button onClick={() => !writing && show('tap')}>返回</button>
+              <strong>{path}</strong>
+              <button onClick={() => show('tap')}>返回</button>
             </header>
             <section>
               {!folders.length && <button onClick={create}>新建文件夹</button>}
@@ -682,7 +671,6 @@ export function Sorter({ press, path, bottom, folders, directories, close, creat
                 <button
                   className="row"
                   key={t.folder?.id ?? 'hide'}
-                  disabled={writing}
                   onClick={(e) => choose(t, e.currentTarget.firstElementChild as HTMLElement)}
                 >
                   <i>{t.folder ? <FolderIcon /> : '−'}</i>

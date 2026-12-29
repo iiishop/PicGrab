@@ -34,7 +34,7 @@ export function useLibrary(hold: boolean, reading: boolean) {
   const dirty = useRef<symbol | null>(null)
   const ready = state?.initialTimeMs != null
   // All writes share one synchronous lock. Refresh errors never replay the write.
-  async function run(task: () => Promise<unknown>, onError = report) {
+  async function run(task: () => Promise<unknown>, onError: (message: string) => void = report) {
     if (locked.current) return
     locked.current = true
     generation.current++
@@ -49,6 +49,41 @@ export function useLibrary(hold: boolean, reading: boolean) {
       working(false)
       if (dirty.current) notify((n) => n + 1)
     }
+  }
+  // One FIFO owns the current scope until it drains. Gestures may append work
+  // while a native write or a final read is in flight.
+  const queue = useRef<(() => Promise<void>)[] | null>(null)
+  const [processing, setProcessing] = useState(false)
+  function enqueue(task: () => Promise<void>, onError: (message: string) => void) {
+    if (failed.current || (locked.current && !queue.current)) return false
+    generation.current++
+    if (queue.current) {
+      queue.current.push(task)
+    } else {
+      const pending = [task]
+      queue.current = pending
+      setProcessing(true)
+      void run(async () => {
+        try {
+          do {
+            while (pending.length && !failed.current) {
+              const next = pending.shift()!
+              try {
+                await next()
+              } catch (e) {
+                if ((e as { code?: string }).code === 'PERMISSION') throw e
+                onError(reason(e))
+              }
+            }
+            if (!failed.current) await refresh()
+          } while (pending.length && !failed.current)
+        } finally {
+          queue.current = null
+          setProcessing(false)
+        }
+      }, onError)
+    }
+    return true
   }
   function fail() {
     failed.current = true
@@ -149,7 +184,7 @@ export function useLibrary(hold: boolean, reading: boolean) {
     }
   }, [events, ready, hold, busy, stopped, reading, incoming])
   function remove(photos: PicGrabPhoto[]) {
-    const ids = new Set(photos.map(p => p.entryId))
+    const ids = new Set(photos.map((p) => p.entryId))
     set((old) => old && { ...old, photos: old.photos.filter((p) => !ids.has(p.entryId)) })
   }
   function update(initialTimeMs: number) {
@@ -161,6 +196,8 @@ export function useLibrary(hold: boolean, reading: boolean) {
     ready,
     stopped,
     busy,
+    processing,
+    enqueue,
     error,
     incoming,
     remove,

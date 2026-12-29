@@ -170,8 +170,27 @@ def exercise(page, reduced=False, children=False, batch=False):
             opened()
             select(y)
             pause(400)
+            page.evaluate("""() => {
+                const write = store.sortPhoto
+                store.sortPhoto = async options => {
+                    store.sortPhoto = write
+                    await new Promise(resolve => window.confirmFirst = resolve)
+                    return write(options)
+                }
+            }""")
             finish()
             expect(photos).to_have_count(13)
+            expect(page.locator(".sort, aside")).to_have_count(0)
+            expect(page.get_by_role("status")).to_contain_text("正在处理")
+            scroll.evaluate("e=>e.scrollTo(0,300)")
+            pause(300)
+            assert scroll.evaluate("e=>e.scrollTop") == 300
+            grab(photos.nth(2), 1)
+            finish("Cancel")
+            scroll.evaluate("e=>e.scrollTo(0,500)")
+            pause(300)
+            page.evaluate("confirmFirst()")
+            expect(page.locator("aside")).to_contain_text("5 张已归档")
             expect(checked).to_have_count(0)
             assert sorted(page.evaluate("calls.map(c=>c.entryId)")) == sorted(selected)
             assert page.evaluate("calls.every(c=>c.targetDirectoryId===2 && c.viaDirectoryId===1)")

@@ -449,15 +449,7 @@ final class Archives {
         try {
             try (InputStream in = openInput(source);
                  OutputStream out = new FileOutputStream(tmp)) {
-                if (in == null) throw new IOException("无法打开图片");
-                byte[] buffer = new byte[65536];
-                long written = 0;
-                for (int n; (n = in.read(buffer)) != -1;) {
-                    out.write(buffer, 0, n);
-                    written += n;
-                }
-                if (written <= 0) throw new IOException("图片为空");
-                out.flush();
+                ImageCopy.copy(in, out);
             }
             if (!tmp.renameTo(dest)) throw new IOException("无法保存独立副本");
             return Uri.fromFile(dest).toString();
@@ -567,14 +559,7 @@ final class Archives {
             }
             try (InputStream in = openInput(source);
                  OutputStream out = resolver.openOutputStream(target)) {
-                if (in == null || out == null) throw new IOException("无法打开图片");
-                byte[] buffer = new byte[65536];
-                long written = 0;
-                for (int n; (n = in.read(buffer)) != -1;) {
-                    out.write(buffer, 0, n);
-                    written += n;
-                }
-                if (written == 0) throw new IOException("图片为空");
+                ImageCopy.copy(in, out);
             }
             requireVisible(source);
             values.clear();
