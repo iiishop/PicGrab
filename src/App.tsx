@@ -8,7 +8,6 @@ import { Gallery, Preview, src, type Source, type Press } from './Gallery'
 import {
   picGrabStore as store,
   type Conflict,
-  type Directory,
   type FolderMove,
   type PicGrabPhoto,
 } from './native/picgrabPlugin'
@@ -17,63 +16,94 @@ import { Transfer } from './Transfer'
 import { Sorter, FolderIcon, type SortChoice } from './Sorter'
 import { FolderConflict, useFolderDrag } from './FolderDrag'
 import { FolderBrowser } from './FolderBrowser'
-import { commitBatch, undoBatch, type BatchReceipt } from './batch'
-import { useLibrary } from './useLibrary'
-
-type Receipt = {
-  id: number
-  entries: BatchReceipt[]
-  scroll?: { before: number; directoryId: number | null; deferred: boolean }
-  message: string
-  end: number
-}
+import {
+  formatEntryPreview,
+  pendingEntriesOf,
+  sameScope,
+  type CompletedReceipt,
+} from './taskCoordinator'
+import { reason, useLibrary } from './useLibrary'
 
 function ReceiptMessage({ message }: { message: string }) {
   const destination = message.match(/^(.*?已(?:归档到|退回) )(.+)$/)
   if (!destination) return <span>{message}</span>
   return (
     <span className="receipt-message">
-      {destination[1]}<DirectoryLabel path={destination[2]} />
+      {destination[1]}
+      <DirectoryLabel path={destination[2]} />
     </span>
   )
 }
 
-let sequence = 0
-
 export default function App() {
   const [tab, switchTab] = useState<'inbox' | 'folders' | 'transfer'>('inbox')
+  const tabRef = useRef(tab)
+  tabRef.current = tab
   const browser = useRef<{ back: () => boolean }>(null)
   const [visit, setVisit] = useState<{
     target: number
     scope: { directoryId: number | null; deferred: boolean }
   }>()
+  const visitRef = useRef(visit)
+  visitRef.current = visit
   const savedTop = useRef<number | null>(null)
   const inbox = tab === 'inbox' || !!visit
   const [computerDraft, setComputerDraft] = useState<ComputerDraft>()
   const [savingComputer, setSavingComputer] = useState(false)
   const [source, preview] = useState<Source>()
   const [selected, select] = useState<Map<number, PicGrabPhoto>>()
+  const selectedRef = useRef<Map<number, PicGrabPhoto> | undefined>(selected)
+  selectedRef.current = selected
   const selectionVersion = useRef(0)
+
+  function clearSelection() {
+    selectionVersion.current++
+    selectedRef.current = undefined
+    select(undefined)
+  }
+
+  function openPreview(next: Source) {
+    selectionVersion.current++
+    preview(next)
+  }
   const [press, sort] = useState<Press>()
   const [creation, create] = useState<Creation>()
   const [settings, configure] = useState(false)
-  const [records, record] = useState<Receipt[]>([])
   const [all, expand] = useState(false)
+  const [guardedTaskId, setGuardedTaskId] = useState<number | null>(null)
   const [notice, tell] = useState('')
   const [collision, ask] = useState<{ move: FolderMove; conflict: Conflict }>()
   const [problem, warn] = useState('')
   const reduced = useReducedMotion()
   const feed = useRef<HTMLElement>(null)
   const [reading, read] = useState(false)
-  const lib = useLibrary(!!source || !!press || !!creation, reading || !inbox)
-  const { state, ready, stopped, busy, run, refresh } = lib
+  const lib = useLibrary(!!source || !!press || !!creation, reading || !inbox, !!reduced)
+  const { state, ready, stopped, busy, run, refresh, tasks, coordinator } = lib
   const { directoryId, deferred } = lib.scope
   const current = state?.directories.find((d) => d.id === directoryId)
   const folders = rank(state?.directories.filter((d) => d.parentId === directoryId) ?? [])
   const path = deferred ? '暂不分拣' : (current?.relativePath ?? '根目录')
   const modal = !!(source || press || creation || settings || collision)
+  const records = tasks.receipts
+  const activeTasks = tasks.activeTasks
+  const latestFailed = tasks.failedTasks[0]
+  const latestFailedConflict = latestFailed ? coordinator.getFailedTaskConflict(latestFailed) : undefined
+
+  useEffect(() => {
+    if (!activeTasks.length && notice.includes('完成后自动恢复')) tell('')
+  }, [activeTasks.length, notice])
+
   function moveFolder(move: FolderMove) {
     ask(undefined)
+    const conflictReason = coordinator.getDirectoryMoveConflict(
+      move.sourceId,
+      move.parentId,
+      state?.directories ?? [],
+    )
+    if (conflictReason) {
+      warn(conflictReason)
+      return
+    }
     void run(async () => {
       const result = await store.moveDirectory(move)
       if (result.conflict) {
@@ -83,81 +113,81 @@ export default function App() {
       // Only invalidate undo receipts whose parent-child relation or deleted folder disappeared.
       const directories = await refresh()
       if (!directories) return
-      record((items) =>
-        items.filter(({ entries }) =>
-          entries.every((item) => {
-            if (item.kind === 'delete' && item.deleteReceipt?.fromDirectoryId != null)
-              return directories.some((d) => d.id === item.deleteReceipt!.fromDirectoryId)
-            if (item.kind !== 'move') return true
-            const { move } = item
-            if (move.fromDirectoryId == null && move.toDirectoryId == null) return true
-            const child = move.countedSort ? move.toDirectoryId : move.fromDirectoryId
-            const parent = move.countedSort ? move.fromDirectoryId : move.toDirectoryId
-            const via = item.viaDirectoryId
-            return (
-              directories.some((d) => d.id === child && d.parentId === (via ?? parent)) &&
-              (via == null || directories.some((d) => d.id === via && d.parentId === parent))
-            )
-          }),
-        ),
-      )
+      coordinator.invalidateReceiptsForDirectories(directories)
       tell('已移至 ' + result.path + (result.backup ? ' · 原目录已存入 ' + result.backup : ''))
       if (result.pending) warn('图库副本路径待同步，重启后自动重试')
     }, warn)
   }
+
   const drag = useFolderDrag(ready && inbox && !modal && !busy && !stopped && !lib.error, current, moveFolder)
-  function go(id: number | null, deferred = false) {
-    void run(() => refresh({ directoryId: id, deferred }))
+
+  function go(id: number | null, nextDeferred = false) {
+    if (busy) return
+    void refresh({ directoryId: id, deferred: nextDeferred })
   }
+
   function openFolder(target: number) {
-    void run(async () => {
-      if (await refresh({ directoryId: target, deferred: false })) {
-        setVisit({ target, scope: lib.scope })
-      }
+    if (busy) return
+    const originScope = lib.scopeRef.current
+    void refresh({ directoryId: target, deferred: false }).then((directories) => {
+      if (directories) setVisit({ target, scope: originScope })
     })
   }
+
   function navigate(next: typeof tab) {
+    if (busy) return
     if (!visit) {
+      lib.cancelPendingNav()
       if (tab === 'inbox' && next !== tab) savedTop.current = feed.current?.scrollTop ?? 0
       return switchTab(next)
     }
-    void run(async () => {
-      const previous = visit.scope.directoryId
-      const removed = previous !== null && !state?.directories.some((d) => d.id === previous)
-      if (await refresh(removed ? { directoryId: null, deferred: false } : visit.scope)) {
+    const previous = visit.scope.directoryId
+    const removed = previous !== null && !state?.directories.some((d) => d.id === previous)
+    const destination = removed ? { directoryId: null, deferred: false } : visit.scope
+    void refresh(destination).then((directories) => {
+      if (directories) {
         setVisit(undefined)
         switchTab(next)
       }
     })
   }
+
   useLayoutEffect(() => {
     feed.current?.scrollTo(0, 0)
     read(false)
     tell('')
     warn('')
   }, [directoryId, deferred, visit])
+
   useLayoutEffect(() => {
     if (tab !== 'inbox' || savedTop.current === null) return
     feed.current?.scrollTo(0, savedTop.current)
     read(savedTop.current > 8)
     savedTop.current = null
   }, [tab])
+
   useLayoutEffect(() => {
-    select(undefined)
+    clearSelection()
+    setGuardedTaskId(null)
   }, [directoryId, deferred, visit, tab, stopped])
+
   useLayoutEffect(() => {
     if (!state || !selected || press || busy) return
     const ids = new Set(state.photos.map((p) => p.entryId))
     const valid = new Map([...selected].filter(([id]) => ids.has(id)))
     if (valid.size !== selected.size) {
-      select(valid.size ? valid : undefined)
+      const next = valid.size ? valid : undefined
+      selectedRef.current = next
+      select(next)
       tell(`${selected.size - valid.size} 张已不可用`)
     }
   }, [state, selected, press, busy])
+
   const opener = useRef<HTMLElement | null>(null)
   useLayoutEffect(() => {
     if (!modal) opener.current?.focus({ preventScroll: true })
   }, [modal])
+
   useEffect(() => {
     // Install before pointerdown so WebView keeps the first move cancelable.
     const prevent = (e: TouchEvent) => {
@@ -166,11 +196,12 @@ export default function App() {
     window.addEventListener('touchmove', prevent, { passive: false })
     return () => window.removeEventListener('touchmove', prevent)
   }, [])
+
   useEffect(() => {
     if (stopped) {
       preview(undefined)
       sort(undefined)
-      record([])
+      coordinator.reset()
       setVisit(undefined)
       savedTop.current = null
       switchTab('inbox')
@@ -178,7 +209,8 @@ export default function App() {
       configure(false)
       ask(undefined)
     }
-  }, [stopped])
+  }, [stopped, coordinator])
+
   useLayoutEffect(() => {
     const target = press ?? (inbox ? source : undefined)
     if (!target || !state || stopped || state.photos.some((p) => p.entryId === target.photo.entryId)) return
@@ -186,27 +218,27 @@ export default function App() {
     sort(undefined)
     tell('原图已不可用')
   }, [state, stopped, inbox, source, press])
+
   useEffect(() => {
     if (!notice) return
-    const timer = setTimeout(() => tell(''), 2200)
+    const timer = setTimeout(() => tell(''), 2600)
     return () => clearTimeout(timer)
   }, [notice])
+
   useEffect(() => {
-    if (!records.length) {
-      expand(false)
+    if (guardedTaskId == null) return
+    if (!activeTasks.some((t) => t.id === guardedTaskId)) {
+      setGuardedTaskId(null)
       return
     }
-    if (lib.processing) return
-    const timer = setTimeout(
-      () => record((r) => r.filter((t) => t.end > Date.now())),
-      Math.max(0, records.at(-1)!.end - Date.now()),
-    )
+    const timer = setTimeout(() => setGuardedTaskId(null), 3200)
     return () => clearTimeout(timer)
-  }, [records, lib.processing])
-  useLayoutEffect(() => {
-    if (!lib.processing)
-      record((list) => list.map((r) => ({ ...r, end: Date.now() + (reduced ? 3100 : 3500) })))
-  }, [lib.processing])
+  }, [guardedTaskId, activeTasks])
+
+  useEffect(() => {
+    if (records.length <= 1) expand(false)
+  }, [records.length])
+
   useEffect(() => {
     function back(e: Event) {
       if ((e instanceof KeyboardEvent && (e.key !== 'Escape' || e.isComposing)) || (press && !creation))
@@ -219,7 +251,7 @@ export default function App() {
       else if (settings) configure(false)
       else if (all) expand(false)
       else if (tab === 'transfer' && computerDraft !== undefined) setComputerDraft(undefined)
-      else if (selected) select(undefined)
+      else if (selected) clearSelection()
       else if (visit && directoryId === visit.target) navigate('folders')
       else if (tab === 'folders' && !visit) {
         if (!browser.current?.back()) switchTab('inbox')
@@ -235,6 +267,7 @@ export default function App() {
       window.removeEventListener('keydown', back)
     }
   })
+
   if (stopped || !state)
     return (
       <main className="empty">
@@ -247,104 +280,195 @@ export default function App() {
         )}
       </main>
     )
+
   if (!ready)
     return (
       <main className="center">
         <TimeForm lib={lib} found={() => tell('found')} />
       </main>
     )
-  const blocked = (busy && !lib.processing) || !!lib.error
+
+  const blocked = busy || !!lib.error
+
   function startSort(next: Press) {
+    if (!next.batch) {
+      const lock = coordinator.getEntryLock(next.photo.entryId)
+      if (lock) {
+        tell(lock.reason)
+        return
+      }
+    }
     selectionVersion.current++
     sort(next)
   }
+
+  function handleCommitSettled(
+    outcome: import('./taskCoordinator').CommitTaskOutcome,
+    version: number,
+    done?: (ok: boolean) => void,
+    allowAutoSelect = false,
+  ) {
+    const stillHere =
+      sameScope(lib.scopeRef.current, outcome.sourceScope) &&
+      (tabRef.current === 'inbox' || !!visitRef.current)
+    if (outcome.succeeded.length > 0 && version === selectionVersion.current && stillHere) {
+      done?.(true)
+    }
+    if (outcome.failed.length > 0) {
+      if (
+        allowAutoSelect &&
+        outcome.batch &&
+        version === selectionVersion.current &&
+        stillHere &&
+        !selectedRef.current
+      ) {
+        const next = new Map(outcome.failed.map(({ photo }) => [photo.entryId, photo]))
+        selectedRef.current = next
+        select(next)
+      }
+      // When outcome.failedTask exists, latestFailed in tasks.failedTasks drives problemText live
+      // so superseding those entries via a newer operation clears the error bar automatically.
+      if (!outcome.failedTask) {
+        warn(
+          outcome.batch
+            ? `批次 #${outcome.batchNo}：成功 ${outcome.succeeded.length} 张，失败 ${outcome.failed.length} 张`
+            : outcome.failed[0].message,
+        )
+      }
+    }
+  }
+
   function commit(choice: SortChoice, done: (ok: boolean) => void) {
     if (!press || blocked || document.hidden) return done(false)
     const { photo, batch } = press
-    const { folder, action } = choice
     const before = feed.current?.scrollTop ?? 0
     const photos = batch ?? [photo]
     const version = ++selectionVersion.current
-    const accepted = lib.enqueue(async () => {
-      const { succeeded, failed } = await commitBatch(store, photos, choice, lib.scope)
-      if (succeeded.length && version === selectionVersion.current) done(true)
-      if (batch && failed.length) {
-        if (version === selectionVersion.current)
-          select(new Map(failed.map(({ photo }) => [photo.entryId, photo])))
-        warn(`成功 ${succeeded.length} 张，失败 ${failed.length} 张`)
-      }
-      if (succeeded.length) {
-        const first = succeeded[0]
-        const outcome = first.kind === 'delete' ? first.deleteReceipt.transferOutcome : undefined
-        const parent = state?.directories.find(
-          (d) => first.kind === 'move' && d.id === first.move.toDirectoryId,
-        )
-        let message = folder
-          ? '已归档到 ' + folder.relativePath
-          : current
-            ? '已退回 ' + (parent?.relativePath ?? '根目录')
-            : deferred
-              ? '已恢复到根目录'
-              : '已暂缓分拣'
-        if (action === 'copy') message = '已复制到根目录'
-        if (action === 'delete') {
-          message = batch
-            ? '已从应用移除 · 原图保留'
-            : outcome === 'saved'
-              ? '已从应用删除（电脑已存文件保留）'
-              : outcome === 'sending'
-                ? '已从应用删除（传输中，若已写入将保留）'
-                : outcome === 'cancelled' || outcome === 'target_changed'
-                  ? '已从应用删除，已取消待传 · 保留相册原图'
-                  : '已从应用删除 · 保留相册原图'
-        }
-        const item: Receipt = {
-          id: ++sequence,
-          entries: succeeded,
-          message: batch ? succeeded.length + ' 张' + message : message,
-          end: Date.now() + (reduced ? 3100 : 3500),
-          scroll: batch ? { before, directoryId, deferred } : undefined,
-        }
-        const keys = new Set(succeeded.map((r) => r.key))
-        record((list) => [item, ...list.filter((r) => !r.entries.some((entry) => keys.has(entry.key)))])
-      }
-      const permission = failed.find((f) => (f.error as { code?: string })?.code === 'PERMISSION')
-      if (permission || (!batch && failed.length)) throw (permission ?? failed[0]).error
-    }, warn)
-    if (!accepted) return done(false)
+    const sourceScope = { directoryId, deferred }
+    const result = coordinator.submitCommit({
+      photos,
+      choice,
+      sourceScope,
+      sourcePath: path,
+      directories: state?.directories ?? [],
+      batch: !!batch,
+      scrollBefore: before,
+      onSettled: (outcome) => handleCommitSettled(outcome, version, done, true),
+    })
+    if (!result.accepted) {
+      warn(result.blockedReason)
+      return done(false)
+    }
+    if (result.lockedWarning) tell(result.lockedWarning)
     warn('')
     sort(undefined)
+    selectedRef.current = undefined
     select(undefined)
-    if (action !== 'copy') lib.remove(photos)
   }
-  function undo(item: Receipt) {
-    if (Date.now() >= item.end || busy) return
-    void run(async () => {
-      const scroll = item.scroll
-      const view = feed.current
-      const restore =
-        scroll &&
-        view &&
-        directoryId === scroll.directoryId &&
-        deferred === scroll.deferred &&
-        view.scrollTop === Math.min(scroll.before, view.scrollHeight - view.clientHeight)
-      const { failed } = await undoBatch(store, item.entries)
-      record((list) =>
-        list.flatMap((r) => {
-          if (r.id !== item.id) return [r]
-          if (!failed.length) return []
-          return [{ ...r, entries: failed.map((f) => f.receipt), message: failed.length + ' 张未撤销' }]
-        }),
-      )
-      await refresh()
-      if (restore && !failed.length) {
-        requestAnimationFrame(() => view.scrollTo(0, scroll.before))
+
+  function retryFailed(failedTaskId: number) {
+    if (blocked) return
+    const version = ++selectionVersion.current
+    const result = coordinator.retryFailedTask(
+      failedTaskId,
+      state?.directories ?? [],
+      (outcome) => handleCommitSettled(outcome, version, undefined, false),
+    )
+    if (!result.accepted) {
+      if (result.lockedCount > 0) tell(result.blockedReason)
+      else warn(result.blockedReason)
+      return
+    }
+    warn('')
+    // Actively retried entries leave the current selection cleanly without triggering "已不可用".
+    if (result.submittedEntryIds.length > 0) {
+      const submitted = new Set(result.submittedEntryIds)
+      select((previous) => {
+        if (!previous) return previous
+        let removed = false
+        const next = new Map<number, PicGrabPhoto>()
+        for (const [id, photo] of previous) {
+          if (submitted.has(id)) removed = true
+          else next.set(id, photo)
+        }
+        if (!removed) return previous
+        const updated = next.size ? next : undefined
+        selectedRef.current = updated
+        return updated
+      })
+    }
+    tell(result.lockedWarning ?? `已重新提交失败条目（批次 #${result.batchNo}）`)
+  }
+
+  function undo(item: CompletedReceipt) {
+    if (busy) return
+    const scroll = item.scroll
+    const view = feed.current
+    const restoreCandidate =
+      scroll &&
+      view &&
+      directoryId === scroll.directoryId &&
+      deferred === scroll.deferred &&
+      view.scrollTop === Math.min(scroll.before, view.scrollHeight - view.clientHeight)
+        ? { before: scroll.before, expectedTop: view.scrollTop, scope: { directoryId, deferred } }
+        : undefined
+    const result = coordinator.submitUndo(item.id, (outcome) => {
+      if (outcome.failed.length > 0) {
+        warn(reason(outcome.failed[0].error))
+        return
       }
-      if (failed.length) throw failed[0].error
-    }, warn)
+      if (
+        restoreCandidate &&
+        feed.current &&
+        sameScope(lib.scopeRef.current, restoreCandidate.scope) &&
+        (tabRef.current === 'inbox' || !!visitRef.current) &&
+        Math.abs(feed.current.scrollTop - restoreCandidate.expectedTop) <= 2
+      ) {
+        const targetTop = restoreCandidate.before
+        requestAnimationFrame(() => feed.current?.scrollTo(0, targetTop))
+      }
+    })
+    if (!result.accepted) {
+      tell(result.blockedReason)
+      return
+    }
+    selectionVersion.current++
+    const undoneIds = new Set(
+      item.entries.map((e) => (e.kind === 'copy' ? e.createdEntryId : e.photo.entryId)),
+    )
+    select((previous) => {
+      if (!previous) return previous
+      let removed = false
+      const next = new Map<number, PicGrabPhoto>()
+      for (const [id, photo] of previous) {
+        if (undoneIds.has(id)) removed = true
+        else next.set(id, photo)
+      }
+      if (!removed) return previous
+      const updated = next.size ? next : undefined
+      selectedRef.current = updated
+      return updated
+    })
   }
+
   const message = notice === 'found' ? '找到 ' + state.photos.length + ' 张' : notice
   const incoming = lib.incoming
+  const displayedFailed = problem ? undefined : latestFailed
+  const displayedFailedConflict = displayedFailed ? latestFailedConflict : undefined
+  const failedBaseText = displayedFailed
+    ? displayedFailed.batch
+      ? `批次 #${displayedFailed.batchNo}：成功 ${displayedFailed.succeededCount} 张，失败 ${displayedFailed.failed.length} 张`
+      : displayedFailed.failed[0]?.message ?? '操作失败'
+    : ''
+  const failedDisplayText =
+    displayedFailed && displayedFailedConflict && displayedFailedConflict.lockedCount > 0
+      ? displayedFailedConflict.runnableCount > 0
+        ? `${failedBaseText}（${displayedFailedConflict.lockedCount} 张暂被占用，可先重试 ${displayedFailedConflict.runnableCount} 张）`
+        : `${failedBaseText}（${displayedFailedConflict.lockReason ?? '正在处理中，完成后自动恢复'}）`
+      : failedBaseText
+  const problemText = problem || failedDisplayText
+  const showDock = !modal && (inbox || tab === 'folders') && (activeTasks.length > 0 || records.length > 0)
+
   return (
     <>
       <main
@@ -353,23 +477,14 @@ export default function App() {
           opener.current = event.target
         }}
         className={
-          records.length || incoming || message || !inbox || !state.photos.length ? 'neutral-tabs' : undefined
+          records.length || activeTasks.length || incoming || message || !inbox || !state.photos.length
+            ? 'neutral-tabs'
+            : undefined
         }
       >
         {lib.error && (
           <button role="alert" onClick={() => run(refresh)}>
             {lib.error} · 重试刷新
-          </button>
-        )}
-        {problem && (
-          <button
-            role="alert"
-            onClick={() => {
-              warn('')
-              if (press === undefined && inbox) void run(refresh)
-            }}
-          >
-            {problem} · 重新选择 ×
           </button>
         )}
         <div className="panel" hidden={!inbox}>
@@ -394,7 +509,7 @@ export default function App() {
               <DirectoryLabel path={path} />
             </h1>
             {selected ? (
-              <button className="select-mode" disabled={blocked} onClick={() => select(undefined)}>
+              <button className="select-mode" disabled={blocked} onClick={clearSelection}>
                 取消 · {selected.size} 张
               </button>
             ) : !!state.photos.length && (
@@ -403,14 +518,26 @@ export default function App() {
                 disabled={blocked}
                 onClick={() => {
                   selectionVersion.current++
-                  select(new Map())
+                  const empty = new Map<number, PicGrabPhoto>()
+                  selectedRef.current = empty
+                  select(empty)
                 }}
               >
                 多选
               </button>
             )}
             {lib.processing ? (
-              <small className="library-status" role="status">正在处理…</small>
+              <small className="library-status" role="status">
+                <span>正在处理</span>
+                {tasks.pending.totalRemaining > 0 ? (
+                  <>
+                    <span className="sr-sep"> · </span>
+                    <em>剩 {tasks.pending.totalRemaining} 张</em>
+                  </>
+                ) : (
+                  '…'
+                )}
+              </small>
             ) : !selected && (
               <small className={state.watching ? 'library-status live' : 'library-status'}>
                 {state.watching ? '监听中' : '未就绪'}
@@ -426,17 +553,29 @@ export default function App() {
             <button disabled={busy} onClick={() => create({ parent: current, siblings: folders })}>
               ＋ 新建
             </button>
-            {!current && !deferred && state.deferredCount > 0 && (
+            {!current && !deferred && (state.deferredCount > 0 || tasks.pending.toDeferred > 0) && (
               <button disabled={busy} onClick={() => go(null, true)}>
-                暂不分拣 <small>{state.deferredCount}</small>
+                暂不分拣{' '}
+                <small>
+                  {state.deferredCount}
+                  {tasks.pending.toDeferred > 0 && (
+                    <em className="folder-pending">+{tasks.pending.toDeferred}</em>
+                  )}
+                </small>
               </button>
             )}
-            {folders.map((d) => (
-              <button data-folder={d.id} key={d.id} disabled={busy} onClick={() => go(d.id)}>
-                <DirectoryLabel path={d.name} />
-                <small>{d.photoCount}</small>
-              </button>
-            ))}
+            {folders.map((d) => {
+              const pending = tasks.pending.byDirectory.get(d.id) ?? 0
+              return (
+                <button data-folder={d.id} key={d.id} disabled={busy} onClick={() => go(d.id)}>
+                  <DirectoryLabel path={d.name} />
+                  <small>
+                    {d.photoCount}
+                    {pending > 0 && <em className="folder-pending">+{pending}</em>}
+                  </small>
+                </button>
+              )
+            })}
           </div>
           <section
             className="scroll"
@@ -462,18 +601,26 @@ export default function App() {
                 key={deferred ? 'deferred' : (directoryId ?? 0)}
                 photos={state.photos}
                 selected={selected}
+                busyEntries={tasks.busyEntries}
                 preview={
                   selected
                     ? ({ photo }) => {
                         if (blocked) return
+                        const lock = coordinator.getEntryLock(photo.entryId)
+                        if (lock) {
+                          tell(lock.reason)
+                          return
+                        }
+                        selectionVersion.current++
                         select((previous) => {
                           if (!previous) return previous
                           const next = new Map(previous)
                           if (!next.delete(photo.entryId)) next.set(photo.entryId, photo)
+                          selectedRef.current = next
                           return next
                         })
                       }
-                    : preview
+                    : openPreview
                 }
                 hiddenId={press?.photo.entryId}
                 press={!blocked ? startSort : undefined}
@@ -513,6 +660,9 @@ export default function App() {
           directories={state.directories}
           active={tab === 'folders' && !visit}
           busy={busy}
+          processing={lib.processing}
+          pendingTotal={tasks.pending.totalRemaining}
+          pendingByDirectory={tasks.pending.byDirectory}
           open={openFolder}
         />
         <div className="panel" hidden={tab !== 'transfer'}>
@@ -540,6 +690,138 @@ export default function App() {
             }}
           />
         </div>
+        {problemText && (
+          <div className="problem-bar">
+            <button
+              role="alert"
+              onClick={() => {
+                if (problem) {
+                  warn('')
+                } else if (displayedFailed) {
+                  coordinator.dismissFailedTask(displayedFailed.id)
+                }
+                if (press === undefined && inbox) void lib.reconcileCurrentScope()
+              }}
+            >
+              {problemText} · <span className="nowrap">重新选择 ×</span>
+            </button>
+            {displayedFailed && (
+              <button
+                type="button"
+                className="retry-failed"
+                disabled={
+                  blocked || (displayedFailedConflict != null && displayedFailedConflict.runnableCount === 0)
+                }
+                title={
+                  displayedFailedConflict && displayedFailedConflict.runnableCount === 0
+                    ? displayedFailedConflict.lockReason
+                    : undefined
+                }
+                onClick={() => retryFailed(displayedFailed.id)}
+              >
+                重试失败 (
+                {displayedFailedConflict && displayedFailedConflict.runnableCount > 0
+                  ? displayedFailedConflict.runnableCount
+                  : displayedFailed.failed.length}
+                )
+              </button>
+            )}
+          </div>
+        )}
+        {tasks.recoveries.length > 0 && (
+          <div className="recovery-bar" aria-live="polite">
+            <span>{tasks.recoveries.map((r) => r.summary).join('；')}</span>
+            <button type="button" onClick={() => coordinator.dismissRecoveries()}>
+              知道了
+            </button>
+          </div>
+        )}
+        {showDock && (
+          <div className="activity-dock">
+            {activeTasks.length > 0 && (
+              <section className="task-activity" aria-label="处理中任务">
+                {activeTasks.map((t) => {
+                  const remaining = pendingEntriesOf(t)
+                  const doneCount = t.entries.length - remaining.length
+                  const guardNote =
+                    guardedTaskId === t.id ? coordinator.explainActiveTaskUndoProtection(t.id) : undefined
+                  return (
+                    <div key={t.id} className="task-row" data-batch={t.batchNo}>
+                      <div className="task-row-main">
+                        <div className="task-thumbs" aria-hidden="true">
+                          {remaining.slice(0, 3).map((e) => (
+                            <img key={e.photo.entryId} src={src(e.photo)} alt="" />
+                          ))}
+                        </div>
+                        <div className="task-info">
+                          <div className="task-headline">
+                            <span className="task-batch">批次 #{t.batchNo} ·&nbsp;</span>
+                            <strong className="task-title" title={t.title}>
+                              {t.title}
+                            </strong>
+                            <span className="task-progress">
+                              （{doneCount}/{t.entries.length}）
+                            </span>
+                          </div>
+                          <small>处理中：{formatEntryPreview(remaining, 3)}</small>
+                        </div>
+                        {t.kind !== 'undo' && (
+                          <button
+                            type="button"
+                            className="task-guard"
+                            aria-expanded={guardedTaskId === t.id}
+                            aria-label={`批次 #${t.batchNo} 处理中，暂不可撤销`}
+                            onClick={() => setGuardedTaskId((prev) => (prev === t.id ? null : t.id))}
+                          >
+                            写入中
+                          </button>
+                        )}
+                      </div>
+                      {guardNote && (
+                        <p className="task-guard-note" aria-live="polite">
+                          {guardNote}
+                        </p>
+                      )}
+                    </div>
+                  )
+                })}
+              </section>
+            )}
+            {records.length > 0 && (
+              <aside aria-label="可撤销记录">
+                {(all ? records : records.slice(0, 1)).map((r, i) => {
+                  const conflict = coordinator.getReceiptConflict(r)
+                  return (
+                    <div key={r.id} data-batch={r.batchNo}>
+                      {r.entries[0].photo.storedUri ? (
+                        <FolderIcon />
+                      ) : (
+                        <img src={src(r.entries[0].photo)} alt="" />
+                      )}
+                      <p className="receipt-body">
+                        <ReceiptMessage message={r.message} />
+                        <small className="receipt-meta">
+                          {r.summaryLabel} · {formatEntryPreview(r.entries, 2)}
+                        </small>
+                      </p>
+                      {!i && records.length > 1 && (
+                        <button onClick={() => expand(!all)}>{all ? '收起' : `${records.length} 笔`}</button>
+                      )}
+                      <button
+                        disabled={busy || !!conflict}
+                        title={conflict}
+                        aria-label={`撤销批次 #${r.batchNo}：${r.message}`}
+                        onClick={() => undo(r)}
+                      >
+                        撤销
+                      </button>
+                    </div>
+                  )
+                })}
+              </aside>
+            )}
+          </div>
+        )}
         <nav aria-label="主导航">
           <button disabled={busy} aria-pressed={tab === 'inbox'} onClick={() => navigate('inbox')}>
             <svg
@@ -579,22 +861,6 @@ export default function App() {
             传输
           </button>
         </nav>
-        {!modal && inbox && records.length > 0 && (
-          <aside>
-            {(all ? records : records.slice(0, 1)).map((r, i) => (
-              <div key={r.id}>
-                {r.entries[0].photo.storedUri ? <FolderIcon /> : <img src={src(r.entries[0].photo)} alt="" />}
-                <ReceiptMessage message={r.message} />
-                {!i && records.length > 1 && (
-                  <button onClick={() => expand(!all)}>{records.length} 笔</button>
-                )}
-                <button disabled={busy} onClick={() => undo(r)}>
-                  撤销
-                </button>
-              </div>
-            ))}
-          </aside>
-        )}
       </main>
       <AnimatePresence>
         {settings && (
@@ -623,7 +889,12 @@ export default function App() {
               !inbox
                 ? undefined
                 : (p) => {
+                    const lock = coordinator.getEntryLock(p.photo.entryId)
                     preview(undefined)
+                    if (lock) {
+                      tell(lock.reason)
+                      return
+                    }
                     if (!blocked) startSort(p)
                   }
             }

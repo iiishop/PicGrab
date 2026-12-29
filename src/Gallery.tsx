@@ -58,6 +58,7 @@ type Props = {
   origin?: Point
   hiddenId?: number
   selected?: Map<number, Photo>
+  busyEntries?: ReadonlyMap<number, string>
 }
 // Browser anchoring can pick the opposite column. Measure the last preview
 // immediately before React mutates the grid, so scrolling never uses a stale offset.
@@ -93,7 +94,7 @@ class PreviewAnchor extends Component<AnchorProps> {
   }
 }
 
-export function Gallery({ photos, preview, press, origin, hiddenId, selected }: Props) {
+export function Gallery({ photos, preview, press, origin, hiddenId, selected, busyEntries }: Props) {
   const reduced = useReducedMotion()
   const [columns] = useState(() => new Map<number, number>())
   const [first] = useState(() => new Set(photos.slice(0, 4).map((p) => p.entryId)))
@@ -224,6 +225,7 @@ export function Gallery({ photos, preview, press, origin, hiddenId, selected }: 
                   ratio={ratio}
                   className="photo"
                   data-entry={photo.entryId}
+                  data-busy={busyEntries?.has(photo.entryId) ? 'true' : undefined}
                   aria-pressed={selected?.has(photo.entryId)}
                   onContextMenu={(e) => e.preventDefault()}
                   onPointerDown={(e) => begin(e, photo)}
@@ -233,6 +235,11 @@ export function Gallery({ photos, preview, press, origin, hiddenId, selected }: 
                     preview({ photo, node: e.currentTarget })
                   }}
                 >
+                  {busyEntries?.has(photo.entryId) && (
+                    <span className="busy-tag" aria-label="该图片正在处理">
+                      处理中
+                    </span>
+                  )}
                   {selected && (
                     <span className="check" aria-hidden>
                       {selected.has(photo.entryId) ? '✓' : ''}

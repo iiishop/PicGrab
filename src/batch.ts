@@ -1,7 +1,7 @@
 import type { PicGrabStore, PicGrabPhoto, Move, DeleteReceipt } from './native/picgrabPlugin'
 import type { SortChoice } from './Sorter'
 
-type Scope = { directoryId: number | null; deferred: boolean }
+export type Scope = { directoryId: number | null; deferred: boolean }
 export type BatchReceipt = { photo: PicGrabPhoto; key: string } & (
   | { kind: 'copy'; createdEntryId: number }
   | { kind: 'delete'; deleteReceipt: DeleteReceipt }
@@ -9,8 +9,24 @@ export type BatchReceipt = { photo: PicGrabPhoto; key: string } & (
   | { kind: 'restore' | 'defer' }
 )
 
-async function commitOne(store: PicGrabStore, photo: PicGrabPhoto, { folder, action }: SortChoice,
-  { directoryId, deferred }: Scope): Promise<BatchReceipt> {
+export type CommitBatchHooks = {
+  onStart?: (photo: PicGrabPhoto) => void
+  onSuccess?: (receipt: BatchReceipt) => void
+  onError?: (photo: PicGrabPhoto, error: unknown) => void
+}
+
+export type UndoBatchHooks = {
+  onStart?: (receipt: BatchReceipt) => void
+  onSuccess?: (receipt: BatchReceipt) => void
+  onError?: (receipt: BatchReceipt, error: unknown) => void
+}
+
+async function commitOne(
+  store: PicGrabStore,
+  photo: PicGrabPhoto,
+  { folder, action }: SortChoice,
+  { directoryId, deferred }: Scope,
+): Promise<BatchReceipt> {
   const { entryId } = photo
   const key = 'entry:' + entryId
   if (action === 'copy') {
@@ -35,11 +51,17 @@ async function commitOne(store: PicGrabStore, photo: PicGrabPhoto, { folder, act
   return { photo, key, kind: deferred ? 'restore' : 'defer' }
 }
 
-export async function commitBatch(store: PicGrabStore, photos: readonly PicGrabPhoto[], choice: SortChoice, scope: Scope) {
+export async function commitBatch(
+  store: PicGrabStore,
+  photos: readonly PicGrabPhoto[],
+  choice: SortChoice,
+  scope: Scope,
+  hooks?: CommitBatchHooks,
+) {
   const succeeded: BatchReceipt[] = []
   const failed: { photo: PicGrabPhoto; error: unknown }[] = []
   // Snapshot by entry, not media. Keep native writes serial even for a large selection.
-  const entries = new Map(photos.map(photo => [photo.entryId, photo]))
+  const entries = new Map(photos.map((photo) => [photo.entryId, photo]))
   const { folder, action } = choice
   if (entries.size > 1 && folder && action !== 'copy' && action !== 'delete' && store.sortPhotos) {
     const viaDirectoryId = folder.parentId === scope.directoryId ? undefined : folder.parentId ?? undefined
@@ -47,32 +69,60 @@ export async function commitBatch(store: PicGrabStore, photos: readonly PicGrabP
     // Bound plugin-thread occupancy. Never replay an uncertain bridge write as individual sorts.
     for (let start = 0; start < selected.length; start += 16) {
       const group = selected.slice(start, start + 16)
+      for (const photo of group) hooks?.onStart?.(photo)
       try {
         const { results } = await store.sortPhotos({
-          entryIds: group.map(p => p.entryId), targetDirectoryId: folder.id, viaDirectoryId,
+          entryIds: group.map((p) => p.entryId),
+          targetDirectoryId: folder.id,
+          viaDirectoryId,
         })
-        if (results.length !== group.length || group.some(({ entryId }, i) => {
-          const row = results[i]
-          if (row?.entryId !== entryId) return true
-          if ('error' in row) return 'move' in row || !row.error?.code || typeof row.error.message !== 'string'
-          return row.move?.entryId !== entryId || row.move.toDirectoryId !== folder.id
-        })) throw new Error('归档回执不匹配，请刷新核对')
+        if (
+          results.length !== group.length ||
+          group.some(({ entryId }, i) => {
+            const row = results[i]
+            if (row?.entryId !== entryId) return true
+            if ('error' in row) return 'move' in row || !row.error?.code || typeof row.error.message !== 'string'
+            return row.move?.entryId !== entryId || row.move.toDirectoryId !== folder.id
+          })
+        ) {
+          throw new Error('归档回执不匹配，请刷新核对')
+        }
         results.forEach((row, i) => {
           const photo = group[i]
-          if ('error' in row) failed.push({ photo, error: Object.assign(new Error(row.error.message), { code: row.error.code }) })
-          else succeeded.push({ photo, key: 'entry:' + photo.entryId, kind: 'move', move: row.move, viaDirectoryId })
+          if ('error' in row) {
+            const error = Object.assign(new Error(row.error.message), { code: row.error.code })
+            failed.push({ photo, error })
+            hooks?.onError?.(photo, error)
+          } else {
+            const receipt: BatchReceipt = {
+              photo,
+              key: 'entry:' + photo.entryId,
+              kind: 'move',
+              move: row.move,
+              viaDirectoryId,
+            }
+            succeeded.push(receipt)
+            hooks?.onSuccess?.(receipt)
+          }
         })
       } catch (error) {
-        for (const photo of group) failed.push({ photo, error })
+        for (const photo of group) {
+          failed.push({ photo, error })
+          hooks?.onError?.(photo, error)
+        }
       }
     }
     return { succeeded, failed }
   }
   for (const photo of entries.values()) {
+    hooks?.onStart?.(photo)
     try {
-      succeeded.push(await commitOne(store, photo, choice, scope))
+      const receipt = await commitOne(store, photo, choice, scope)
+      succeeded.push(receipt)
+      hooks?.onSuccess?.(receipt)
     } catch (error) {
       failed.push({ photo, error })
+      hooks?.onError?.(photo, error)
     }
   }
   return { succeeded, failed }
@@ -88,7 +138,8 @@ function undoOne(store: PicGrabStore, item: BatchReceipt) {
     case 'move': {
       const { move, viaDirectoryId } = item
       return store.undoMove({
-        entryId, viaDirectoryId,
+        entryId,
+        viaDirectoryId,
         expectedDirectoryId: move.toDirectoryId,
         restoreDirectoryId: move.fromDirectoryId,
         restoreDeferred: move.wasDeferred,
@@ -102,15 +153,22 @@ function undoOne(store: PicGrabStore, item: BatchReceipt) {
   }
 }
 
-export async function undoBatch(store: PicGrabStore, receipts: readonly BatchReceipt[]) {
+export async function undoBatch(
+  store: PicGrabStore,
+  receipts: readonly BatchReceipt[],
+  hooks?: UndoBatchHooks,
+) {
   const succeeded: BatchReceipt[] = []
   const failed: { photo: PicGrabPhoto; receipt: BatchReceipt; error: unknown }[] = []
   for (const receipt of receipts) {
+    hooks?.onStart?.(receipt)
     try {
       await undoOne(store, receipt)
       succeeded.push(receipt)
+      hooks?.onSuccess?.(receipt)
     } catch (error) {
       failed.push({ photo: receipt.photo, receipt, error })
+      hooks?.onError?.(receipt, error)
     }
   }
   return { succeeded, failed }
