@@ -1,3 +1,4 @@
+import { ShaftMonitor } from './ShaftMonitor'
 import { Capacitor } from '@capacitor/core'
 
 const platform = Capacitor.getPlatform()
@@ -17,6 +18,7 @@ export default function App() {
       </svg>
       <h1>PicGrab</h1>
       <p>{platform === 'android' ? 'Android' : '开发预览'}</p>
+      {platform === 'android' && <ShaftMonitor />}
     </main>
   )
 }
