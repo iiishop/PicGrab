@@ -277,11 +277,7 @@ export function Transfer({
     }
   }
 
-  const headline = !config?.address
-    ? '尚未设置电脑'
-    : connection?.connected
-      ? '已连接电脑'
-      : '电脑未连接'
+  const headline = !config?.address ? '尚未设置电脑' : connection?.connected ? '已连接电脑' : '电脑未连接'
 
   return (
     <>
@@ -417,7 +413,11 @@ export function Transfer({
                 )}
                 {config.configured ? (
                   <>
-                    <button className="primary" disabled={busyAction} onClick={() => void runConnectionTest()}>
+                    <button
+                      className="primary"
+                      disabled={busyAction}
+                      onClick={() => void runConnectionTest()}
+                    >
                       {testing ? '测试连接中…' : '测试连接并试写'}
                     </button>
                     <div className="transfer-actions">
@@ -454,7 +454,12 @@ export function Transfer({
                 </button>
               )}
               {snapshot.failed > 0 && (
-                <button type="button" className="retry-btn" disabled={busyAction} onClick={() => void runSync(true)}>
+                <button
+                  type="button"
+                  className="retry-btn"
+                  disabled={busyAction}
+                  onClick={() => void runSync(true)}
+                >
                   {syncing ? '重试中…' : '重试失败（' + snapshot.failed + '）'}
                 </button>
               )}
@@ -476,11 +481,29 @@ export function Transfer({
                 {snapshot.items.map((item) => (
                   <div className="transfer-job" key={item.jobId}>
                     <div className="transfer-row">
-                      <span className="transfer-job-path">{formatRelativeDir(item.relativeDir)}</span>
+                      <span className="transfer-job-path">
+                        {item.state === 'saved'
+                          ? '电脑已传 · ' + (item.remotePath ?? '位置未记录')
+                          : formatRelativeDir(item.relativeDir)}
+                      </span>
                       <span className={'transfer-badge ' + item.state}>
                         {transferStateLabel(item.state, item.lastErrorCode)}
                       </span>
                     </div>
+                    {(item.state === 'saved' || item.state === 'sending') && (
+                      <small>
+                        手机 ·{' '}
+                        {item.phoneRelativeDir == null
+                          ? '位置未记录'
+                          : item.phoneRelativeDir === ''
+                            ? '根目录'
+                            : formatRelativeDir(item.phoneRelativeDir)}
+                        {item.state === 'saved' &&
+                          item.phoneRelativeDir != null &&
+                          item.phoneRelativeDir !== item.relativeDir &&
+                          '（电脑文件保留原位）'}
+                      </small>
+                    )}
                     <small>{item.fileName}</small>
                     {item.lastError && (
                       <small className={item.state === 'failed' ? 'transfer-job-error' : ''}>

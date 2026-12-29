@@ -2,28 +2,33 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { transition } from './transition'
 import { Create, TimeForm, type Creation } from './Forms'
-import { Folders, type Path } from './Folders'
+import { rank } from './targets'
 import { Gallery, Preview, src, type Source, type Press } from './Gallery'
-import { picGrabStore as store, type Subfolder, type Theme, type PicGrabPhoto } from './native/picgrabPlugin'
+import { picGrabStore as store, type Directory, type Move, type PicGrabPhoto } from './native/picgrabPlugin'
 import type { ComputerDraft } from './native/computer'
 import { Transfer } from './Transfer'
-import { Sorter } from './Sorter'
+import { Sorter, FolderIcon } from './Sorter'
 import { useLibrary, reason } from './useLibrary'
 
-type Receipt = { id: number; photo: PicGrabPhoto; theme: Theme; folder?: Subfolder; end: number }
+type Receipt = {
+  id: number
+  photo: PicGrabPhoto
+  move?: Move
+  message: string
+  restored: boolean
+  end: number
+}
 let sequence = 0
 
 export default function App() {
-  const [tab, switchTab] = useState<'inbox' | 'folders' | 'transfer'>('inbox')
+  const [tab, switchTab] = useState<'inbox' | 'transfer'>('inbox')
   const inbox = tab === 'inbox'
   const [computerDraft, setComputerDraft] = useState<ComputerDraft>()
   const [savingComputer, setSavingComputer] = useState(false)
-  const [path, go] = useState<Path>()
   const [source, preview] = useState<Source>()
   const [press, sort] = useState<Press>()
   const [creation, create] = useState<Creation>()
   const [settings, configure] = useState(false)
-  const [sheet, pick] = useState(false)
   const [records, record] = useState<Receipt[]>([])
   const [all, expand] = useState(false)
   const [notice, tell] = useState<'found' | '原图已不可用' | ''>('')
@@ -33,8 +38,20 @@ export default function App() {
   const [reading, read] = useState(false)
   const lib = useLibrary(!!source || !!press || !!creation, reading || !inbox)
   const { state, ready, stopped, busy, run, refresh } = lib
-  const theme = state?.themes.find((t) => t.id === state.activeThemeId)
-  const modal = !!(source || press || creation || settings || sheet)
+  const { directoryId, deferred } = lib.scope
+  const current = state?.directories.find((d) => d.id === directoryId)
+  const folders = rank(state?.directories.filter((d) => d.parentId === directoryId) ?? [])
+  const path = deferred ? '暂不分拣' : (current?.relativePath ?? '根目录')
+  const modal = !!(source || press || creation || settings)
+  function go(id: number | null, deferred = false) {
+    void run(() => refresh({ directoryId: id, deferred }))
+  }
+  useLayoutEffect(() => {
+    feed.current?.scrollTo(0, 0)
+    read(false)
+    tell('')
+    warn('')
+  }, [directoryId, deferred])
   const opener = useRef<HTMLElement | null>(null)
   useLayoutEffect(() => {
     if (!modal) opener.current?.focus({ preventScroll: true })
@@ -54,12 +71,11 @@ export default function App() {
       record([])
       create(undefined)
       configure(false)
-      pick(false)
     }
   }, [stopped])
   useLayoutEffect(() => {
     const target = press ?? (inbox ? source : undefined)
-    if (!target || !state || stopped || state.photos.some(p => p.mediaId === target.photo.mediaId)) return
+    if (!target || !state || stopped || state.photos.some((p) => p.mediaId === target.photo.mediaId)) return
     preview(undefined)
     sort(undefined)
     tell('原图已不可用')
@@ -87,11 +103,10 @@ export default function App() {
       else if (creation) create(undefined)
       else if (source) preview(undefined)
       else if (settings) configure(false)
-      else if (sheet) pick(false)
       else if (all) expand(false)
       else if (tab === 'transfer' && computerDraft !== undefined) setComputerDraft(undefined)
-      else if (tab === 'folders' && path) go(path.parent)
       else if (!inbox) switchTab('inbox')
+      else if (current || deferred) go(current?.parentId ?? null)
       else return
       e.preventDefault()
     }
@@ -121,47 +136,69 @@ export default function App() {
       </main>
     )
   const blocked = busy || !!lib.error
-  function commit(folder: Subfolder | undefined, done: (ok: boolean) => void) {
-    if (!press || !theme || blocked) {
-      done(false)
-      return
-    }
-    const { photo } = press,
-      mediaId = photo.mediaId,
-      themeId = theme.id
+  function commit(folder: Directory | undefined, done: (ok: boolean) => void) {
+    if (!press || blocked || document.hidden) return done(false)
+    const { photo } = press
+    const { mediaId } = photo
     warn('')
     void run(async () => {
+      let move: Move | undefined
       try {
-        if (folder) await store.archivePhoto({ mediaId, subfolderId: folder.id })
-        else await store.excludePhoto({ mediaId, themeId })
+        if (folder) move = await store.sortPhoto({ mediaId, targetDirectoryId: folder.id })
+        else if (current) move = await store.returnPhotoToParent({ mediaId })
+        else if (deferred) await store.restoreDeferredPhoto({ mediaId })
+        else await store.deferPhoto({ mediaId })
       } catch (e) {
         done(false)
         await refresh()
-        warn(reason(e))
-        return
+        throw e
       }
       lib.remove(photo)
       done(true)
-      const item = { photo, folder, theme, id: ++sequence, end: Date.now() + (reduced ? 3100 : 3500) }
-      record((list) => [item, ...list])
+      const parent = state?.directories.find((d) => d.id === move?.toDirectoryId)
+      const message = folder
+        ? '已归档到 ' + folder.relativePath
+        : current
+          ? '已退回 ' + (parent?.relativePath ?? '根目录')
+          : deferred
+            ? '已恢复到根目录'
+            : '已暂缓分拣'
+      const item = {
+        photo,
+        move,
+        message,
+        restored: deferred,
+        id: ++sequence,
+        end: Date.now() + (reduced ? 3100 : 3500),
+      }
+      record((list) => [item, ...list.filter((r) => r.photo.mediaId !== mediaId)])
       await refresh()
-    })
+    }, warn)
   }
   function undo(item: Receipt) {
     if (Date.now() >= item.end || busy) return
     void run(async () => {
-      const mediaId = item.photo.mediaId
+      const { mediaId } = item.photo
+      const { move } = item
       try {
-        if (item.folder) await store.undoArchivePhoto({ mediaId })
-        else await store.undoExcludePhoto({ mediaId, themeId: item.theme.id })
+        if (move)
+          await store.undoMove({
+            mediaId,
+            expectedDirectoryId: move.toDirectoryId,
+            restoreDirectoryId: move.fromDirectoryId,
+            restoreDeferred: move.wasDeferred,
+            ...(move.countedSort && move.toDirectoryId != null
+              ? { decrementDirectoryId: move.toDirectoryId }
+              : {}),
+          })
+        else if (item.restored) await store.deferPhoto({ mediaId })
+        else await store.restoreDeferredPhoto({ mediaId })
         record((list) => list.filter((r) => r.id !== item.id))
-      } catch (e) {
-        warn(reason(e))
+      } finally {
+        await refresh()
       }
-      await refresh()
-    })
+    }, warn)
   }
-  const slide = (offset: number) => ({ opacity: 0, ...(reduced ? {} : { y: offset }) })
   const message = notice === 'found' ? '找到 ' + state.photos.length + ' 张' : notice
   const incoming = lib.incoming
   return (
@@ -193,30 +230,35 @@ export default function App() {
         )}
         <div className="panel" hidden={!inbox}>
           <header>
-            <button
-              aria-haspopup="dialog"
-              aria-expanded={sheet}
-              className="selector"
-              onClick={() => pick(true)}
-            >
-              <span>{theme?.relativePath ?? (state.themes.length ? '选择主题' : '新建主题')}</span>
-              <i style={{ transform: sheet ? 'rotate(180deg)' : 'none' }} aria-hidden="true">
-                <svg width="12" height="8" viewBox="0 0 12 8">
-                  <path
-                    d="M1 1.5 6 6.5 11 1.5"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.6"
-                    strokeLinecap="round"
-                  />
-                </svg>
-              </i>
-            </button>
+            {(current || deferred) && (
+              <button disabled={busy} aria-label="上一级" onClick={() => go(current?.parentId ?? null)}>
+                ‹ 返回
+              </button>
+            )}
+            <h1 className="directory-path" title={path}>
+              {path}
+            </h1>
             <small className={state.watching ? 'live' : ''}>{state.watching ? '监听中' : '未就绪'}</small>
             <button aria-label="设置" onClick={() => configure(true)}>
               设置
             </button>
           </header>
+          <div key={path} className="directory-strip">
+            <button disabled={busy} onClick={() => create({ parent: current, siblings: folders })}>
+              ＋ 新建
+            </button>
+            {!current && !deferred && state.deferredCount > 0 && (
+              <button disabled={busy} onClick={() => go(null, true)}>
+                暂不分拣 <small>{state.deferredCount}</small>
+              </button>
+            )}
+            {folders.map((d) => (
+              <button key={d.id} disabled={busy} onClick={() => go(d.id)}>
+                <span>{d.name}</span>
+                <small>{d.photoCount}</small>
+              </button>
+            ))}
+          </div>
           <motion.section
             className="scroll"
             layoutScroll
@@ -224,26 +266,28 @@ export default function App() {
             onScroll={(e) => read(e.currentTarget.scrollTop > 8)}
           >
             <h2>
-              待分拣 <span key={state.photos.length}>{state.photos.length} 张</span>
+              {deferred ? '已暂缓' : current ? '本层图片' : '待分拣'}{' '}
+              <span key={state.photos.length}>{state.photos.length} 张</span>
             </h2>
             <p className="tip">
-              {theme ? '长按归档，向下拖仅在当前主题隐藏。' : '先选一个主题，再长按图片分拣'}
+              长按图片拖入目录，下拖{current ? '退回上一级' : deferred ? '恢复到根目录' : '暂不分拣'}
             </p>
             {state.photos.length ? (
               <Gallery
-                key={theme?.id ?? 0}
+                key={deferred ? 'deferred' : (directoryId ?? 0)}
                 photos={state.photos}
                 preview={preview}
                 hiddenId={press?.photo.mediaId}
-                press={theme && !blocked ? sort : undefined}
+                press={!blocked ? sort : undefined}
               />
             ) : (
               <div className="empty">
-                <strong className="brand">PicGrab</strong>
-                <p>{theme ? '这个主题暂时没有待分拣图片' : '还没有待分拣图片'}</p>
-                <button className="primary" onClick={() => pick(true)}>
-                  {theme ? '切换主题' : state.themes.length ? '选择主题' : '新建主题'}
-                </button>
+                <p>{deferred ? '没有暂缓的图片' : current ? '本层还没有图片' : '暂无待分拣图片'}</p>
+                {(current || deferred) && (
+                  <button className="primary" disabled={busy} onClick={() => go(current?.parentId ?? null)}>
+                    返回上一级
+                  </button>
+                )}
               </div>
             )}
           </motion.section>
@@ -259,16 +303,6 @@ export default function App() {
               {incoming ? '有 ' + incoming + ' 张新图' : message}
             </button>
           )}
-        </div>
-        <div className="panel" hidden={tab !== 'folders'}>
-          <Folders
-            lib={lib}
-            path={path}
-            go={go}
-            create={create}
-            preview={preview}
-            inbox={() => switchTab('inbox')}
-          />
         </div>
         <div className="panel" hidden={tab !== 'transfer'}>
           <Transfer
@@ -313,24 +347,6 @@ export default function App() {
             </svg>
             分拣
           </button>
-          <button aria-pressed={tab === 'folders'} onClick={() => switchTab('folders')}>
-            <svg
-              aria-hidden="true"
-              width="22"
-              height="22"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.7"
-            >
-              <path
-                className="folder-body"
-                d="M2 7Q2 4 5 4H9L12 7H19Q22 7 22 10V17Q22 20 19 20H5Q2 20 2 17Z"
-              />
-              <path d="M2 10H22" />
-            </svg>
-            文件夹
-          </button>
           <button aria-pressed={tab === 'transfer'} onClick={() => switchTab('transfer')}>
             <svg
               aria-hidden="true"
@@ -352,12 +368,8 @@ export default function App() {
           <aside>
             {(all ? records : records.slice(0, 1)).map((r, i) => (
               <div key={r.id}>
-                <img src={src(r.photo)} alt="" />
-                <span>
-                  {r.folder
-                    ? '已归档到' + r.theme.relativePath + ' / ' + r.folder.name
-                    : '已从' + r.theme.relativePath + '隐藏'}
-                </span>
+                {r.photo.storedUri ? <FolderIcon /> : <img src={src(r.photo)} alt="" />}
+                <span>{r.message}</span>
                 {!i && records.length > 1 && (
                   <button onClick={() => expand(!all)}>{records.length} 笔</button>
                 )}
@@ -387,66 +399,6 @@ export default function App() {
             />
           </motion.div>
         )}
-        {sheet && (
-          <motion.div
-            key="themes"
-            className="veil"
-            role="dialog"
-            aria-modal="true"
-            aria-label="选择主题"
-            inert={!!creation}
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={transition(reduced)}
-            onClick={(e) => {
-              if (!busy && e.target === e.currentTarget) pick(false)
-            }}
-          >
-            <motion.div
-              className="sheet"
-              initial={slide(16)}
-              animate={{ y: 0, opacity: 1 }}
-              exit={slide(16)}
-              transition={transition(reduced)}
-            >
-              <header>
-                <h1>选择主题</h1>
-                <button autoFocus onClick={() => !busy && pick(false)}>
-                  取消
-                </button>
-              </header>
-              <section>
-                {(problem || lib.selectionError) && <p role="alert">{problem || lib.selectionError}</p>}
-                {state.themes.map((t) => (
-                  <button
-                    className="row"
-                    key={t.id}
-                    disabled={busy}
-                    onClick={() =>
-                      run(async () => {
-                        if (t.id !== theme?.id) await lib.choose(t)
-                        pick(false)
-                        warn('')
-                        feed.current?.scrollTo(0, 0)
-                      }, warn)
-                    }
-                  >
-                    {t.relativePath}
-                    {theme?.id === t.id && ' ✓'}
-                  </button>
-                ))}
-              </section>
-              <button
-                className="add primary"
-                disabled={busy}
-                onClick={() => create({ siblings: state.themes.filter((t) => t.parentId === null), select: true })}
-              >
-                ＋ 新建主题
-              </button>
-            </motion.div>
-          </motion.div>
-        )}
         {source && (
           <Preview
             key="preview"
@@ -457,37 +409,25 @@ export default function App() {
                 ? undefined
                 : (p) => {
                     preview(undefined)
-                    if (theme && !blocked) sort(p)
-                    else pick(true)
+                    if (!blocked) sort(p)
                   }
             }
           />
         )}
       </AnimatePresence>
-      {press && theme && (
+      {press && (
         <Sorter
           press={press}
-          theme={theme}
-          folders={lib.folders}
+          path={path}
+          bottom={current ? '不属于' : deferred ? '恢复分拣' : '暂不分拣'}
+          folders={folders}
           covered={!!creation}
-          create={() => create({ parent: theme, siblings: lib.folders })}
+          create={() => create({ parent: current, siblings: folders })}
           close={() => sort(undefined)}
           commit={commit}
         />
       )}
-      {creation && (
-        <Create
-          lib={lib}
-          config={creation}
-          close={(created) => {
-            if (creation.select && created) {
-              pick(false)
-              feed.current?.scrollTo(0, 0)
-            }
-            create(undefined)
-          }}
-        />
-      )}
+      {creation && <Create lib={lib} config={creation} close={() => create(undefined)} />}
     </>
   )
 }

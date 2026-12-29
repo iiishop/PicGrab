@@ -1,11 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import {
-  picGrabStore as store,
-  type PicGrabState,
-  type Subfolder,
-  type Theme,
-  type PicGrabPhoto,
-} from './native/picgrabPlugin'
+import { picGrabStore as store, type PicGrabState, type PicGrabPhoto } from './native/picgrabPlugin'
 
 export function reason(error: unknown) {
   const { code, message } = (error ?? {}) as { code?: string; message?: string }
@@ -14,21 +8,29 @@ export function reason(error: unknown) {
   return message || '操作失败，请重试'
 }
 
+type Scope = { directoryId: number | null; deferred: boolean }
+const root: Scope = { directoryId: null, deferred: false }
+
+async function readPhotos({ directoryId, deferred }: Scope) {
+  const { photos, deferredCount } = await store.listDirectoryPhotos({
+    directoryId,
+    includeDeferred: deferred,
+  })
+  return { deferredCount, photos: deferred ? photos.filter((p) => p.deferredAtMs != null) : photos }
+}
+
 export function useLibrary(hold: boolean, reading: boolean) {
   const [state, set] = useState<PicGrabState>()
-  const [folders, setFolders] = useState<Subfolder[]>([])
+  const [scope, enter] = useState(root)
   const [stopped, stop] = useState(false)
   const [busy, working] = useState(false)
-  const [selectionError, selectionFailed] = useState('')
   const [error, report] = useState('')
-  const [revision, bump] = useState(0)
   const [events, notify] = useState(0)
   const [incoming, announce] = useState(0)
   const locked = useRef(false),
     failed = useRef(false),
     generation = useRef(0)
   const subscribed = useRef(false)
-  const active = useRef<number | null>(null)
   const dirty = useRef<symbol | null>(null)
   const ready = state?.initialTimeMs != null
   // All writes share one synchronous lock. Refresh errors never replay the write.
@@ -55,22 +57,18 @@ export function useLibrary(hold: boolean, reading: boolean) {
     announce(0)
     stop(true)
   }
-  async function refresh() {
-    const token = generation.current,
-      themeId = active.current
+  async function refresh(next = scope) {
+    const token = generation.current
     try {
-      const [{ themes }, { photos }, { subfolders }] = await Promise.all([
-        store.listThemes(),
-        store.listInboxPhotos({ themeId }),
-        themeId ? store.listSubfolders({ themeId }) : { subfolders: [] },
-      ])
+      const [{ directories }, result] = await Promise.all([store.listDirectories(), readPhotos(next)])
       if (token !== generation.current || failed.current) return
-      set((old) => old && { ...old, activeThemeId: themeId, themes, photos })
+      enter(next)
+      set((old) => old && { ...old, directories, ...result })
       announce(0)
-      setFolders(subfolders)
-      bump((n) => n + 1)
       report('')
     } catch (e) {
+      if (token !== generation.current) return
+      if ((e as { code?: string }).code === 'PERMISSION') fail()
       report(reason(e))
     }
   }
@@ -80,10 +78,9 @@ export function useLibrary(hold: boolean, reading: boolean) {
     const data =
       initialTimeMs === undefined ? await store.bootstrap() : await store.initialize({ initialTimeMs })
     if (failed.current) return
-    active.current = data.activeThemeId
+    enter(root)
     set(data)
     stop(data.initialTimeMs !== null && !data.watching)
-    if (data.activeThemeId) await refresh()
     return data
   }
   const [attempt, retry] = useState(0)
@@ -130,28 +127,26 @@ export function useLibrary(hold: boolean, reading: boolean) {
     const change = dirty.current
     let live = true
     const current = () => live && token === generation.current && change === dirty.current && !failed.current
-    void store.listInboxPhotos({ themeId: active.current }).then(({ photos }) => {
-      if (!current()) return
-      dirty.current = null
-      const shown = new Set(state.photos.map(p => p.mediaId))
-      const visible = defer ? photos.filter(p => shown.has(p.mediaId)) : photos
-      announce(photos.length - visible.length)
-      set(old => old && { ...old, photos: visible })
-    }, (e) => {
-      if (!current()) return
-      dirty.current = null
-      if (e?.code === 'PERMISSION') fail()
-      report(reason(e))
-    })
-    return () => { live = false }
+    void Promise.all([readPhotos(scope), store.listDirectories()]).then(
+      ([{ photos, deferredCount }, { directories }]) => {
+        if (!current()) return
+        dirty.current = null
+        const shown = new Set(state.photos.map((p) => p.mediaId))
+        const visible = defer ? photos.filter((p) => shown.has(p.mediaId)) : photos
+        announce(photos.length - visible.length)
+        set((old) => old && { ...old, directories, deferredCount, photos: visible })
+      },
+      (e) => {
+        if (!current()) return
+        dirty.current = null
+        if (e?.code === 'PERMISSION') fail()
+        report(reason(e))
+      },
+    )
+    return () => {
+      live = false
+    }
   }, [events, ready, hold, busy, stopped, reading, incoming])
-  async function choose(theme: Theme) {
-    selectionFailed('')
-    await store.setActiveTheme({ themeId: theme.id })
-    active.current = theme.id
-    announce(0)
-    await refresh()
-  }
   function remove(photo: PicGrabPhoto) {
     set((old) => old && { ...old, photos: old.photos.filter((p) => p.mediaId !== photo.mediaId) })
   }
@@ -159,17 +154,13 @@ export function useLibrary(hold: boolean, reading: boolean) {
     set((old) => old && { ...old, initialTimeMs })
   }
   return {
-    selectionError,
-    selectionFailed,
+    scope,
     state,
     ready,
     stopped,
-    folders,
     busy,
     error,
-    revision,
     incoming,
-    choose,
     remove,
     run,
     open,

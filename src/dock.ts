@@ -1,0 +1,149 @@
+import {
+  clamp,
+  distance,
+  dockGeometry,
+  dockHit,
+  dockWidth,
+  dropTransform,
+  pitch,
+  spring,
+  type Point,
+  type Target,
+} from './targets'
+
+// One instance per captured pointer. Geometry and directory order stay frozen until release.
+export function dock(
+  root: HTMLElement,
+  start: Point,
+  targets: Target[],
+  rows: Target[],
+  reduced: boolean,
+  highlight: (t?: Target) => void,
+) {
+  const hub = targets.find((t) => t.more)!
+  const g = dockGeometry(hub, innerWidth, root.clientHeight, rows.length)
+  const shade = root.querySelector<HTMLElement>('.dock-shade')!
+  const spokes = root.querySelectorAll<HTMLElement>('.spoke')
+  const items = root.querySelectorAll<HTMLElement>('.dock-item')
+  const lines = root.querySelectorAll<SVGPathElement>('.dock-lines path')
+  let open = false,
+    progress = 0,
+    speed = 0,
+    offset = 0,
+    index = -1
+  let finger = start,
+    frame = 0,
+    last = 0
+  let armed = false
+  const pic = root.querySelector<HTMLElement>('.mini')!
+  const shift = Math.min(0, g.pivot - 90 - pic.offsetLeft - pic.offsetWidth / 2)
+  let ordinary: Target | undefined
+
+  function updateHit() {
+    // A stationary finger over the original trigger must never inherit a passing row.
+    const next = open && progress > 0.78 && armed ? dockHit(g, finger, offset, index) : -1
+    if (next !== index) {
+      index = next
+      highlight(rows[index])
+    }
+  }
+  function draw() {
+    const merge = clamp(progress / 0.48),
+      spread = clamp((progress - 0.44) / 0.56)
+    const pivot = hub.x + (g.pivot - hub.x) * progress
+    shade.style.opacity = String(progress)
+    if (!reduced) pic.style.translate = shift * progress + 'px'
+    spokes.forEach((node, i) => {
+      const t = targets[i]
+      if (!progress) {
+        node.style.opacity = ''
+        node.style.filter = ''
+        node.style.transform = reduced ? '' : dropTransform(start, finger, t)
+        return
+      }
+      if (t === hub) {
+        node.style.transform = 'translateX(' + (pivot - hub.x) + 'px)'
+        return
+      }
+      const dx = pivot - t.x,
+        dy = hub.y - t.y,
+        angle = Math.atan2(dy, dx)
+      const pull = merge ** 2
+      const stretch = reduced ? 0 : Math.sin(merge * Math.PI)
+      node.style.opacity = String(1 - pull)
+      node.style.transform = reduced
+        ? ''
+        : `translate(${dx * pull}px,${dy * pull}px) rotate(${angle}rad) scale(${1 + stretch * 0.65 - 0.75 * pull},${1 - 0.8 * pull}) rotate(${-angle}rad)`
+      node.style.filter =
+        stretch > 0.01
+          ? `blur(${stretch * 2}px) drop-shadow(${-dx * stretch * 0.08}px ${-dy * stretch * 0.08}px 4px #fff9)`
+          : ''
+    })
+    // Only the visible window and the rows leaving it need style updates.
+    const first = Math.max(0, Math.floor(offset / pitch) - 1)
+    const end = Math.min(items.length, Math.ceil((offset + g.bottom - g.top) / pitch) + 1)
+    for (let i = first; i < end; i++) {
+      const item = items[i]
+      const rest = g.top + pitch * (i + 0.5) - offset
+      const visible = clamp((Math.min(rest - g.top, g.bottom - rest) + 30) / 44)
+      const line = lines[i]
+      if (!visible || !spread) {
+        item.style.opacity = line.style.opacity = '0'
+        continue
+      }
+      const dy = rest - finger.y
+      const near = Math.exp(-((dy ** 2 + Math.max(0, g.left - finger.x) ** 2) / 9500))
+      const scale = (0.16 + 0.84 * spread) * (1 + near * (reduced ? 0.09 : 0.27))
+      const y = hub.y + (rest - hub.y + (reduced ? 0 : dy * near * 0.16)) * spread
+      const x = (pivot - innerWidth) * (1 - spread)
+      const tip = innerWidth + x - dockWidth * scale
+      item.style.transform = `translate(${x}px,${y - 22}px) scale(${scale})`
+      item.style.opacity = String(visible * spread)
+      line.setAttribute('d', `M${pivot} ${hub.y} C${pivot + 40} ${hub.y} ${tip - 44} ${y} ${tip + 1} ${y}`)
+      line.style.opacity = String(0.58 * visible * spread)
+    }
+  }
+  function tick(now: number) {
+    frame = 0
+    const previous = progress
+    const dt = clamp((now - last) / 1000, 0.05)
+    last = now
+    ;[progress, speed] = reduced ? [Number(open), 0] : spring(progress, speed, open, dt)
+    let scrolling = false
+    if (open && progress > 0.85 && finger.x >= g.left && armed) {
+      const edge = clamp((finger.y - g.bottom + 42) / 42) - clamp((g.top + 42 - finger.y) / 42)
+      offset = clamp(offset + edge * dt * 330, g.max)
+      // The first rAF timestamp may precede the pointer event (dt = 0).
+      scrolling = edge > 0 ? offset < g.max : edge < 0 && offset > 0
+    }
+    updateHit()
+    if (!open && previous >= 0.18 && progress < 0.18) highlight(ordinary)
+    draw()
+    if (progress !== Number(open) || scrolling) frame = requestAnimationFrame(tick)
+  }
+  function schedule() {
+    if (!frame) {
+      last = performance.now()
+      frame = requestAnimationFrame(tick)
+    }
+  }
+  return {
+    move(p: Point, selected?: Target) {
+      finger = p
+      const pivot = hub.x + (g.pivot - hub.x) * progress
+      const nearPivot = distance(p, { x: pivot, y: hub.y }) <= 30
+      if (open && p.x < pivot - 36) open = false
+      else if (!open && ((selected === hub && distance(p, hub) <= 36) || (progress > 0.2 && nearPivot))) {
+        open = true
+        armed = false
+      }
+      if (open && !nearPivot && distance(hub, p) > 38) armed = true
+      ordinary = open || selected === hub ? undefined : selected
+      updateHit()
+      schedule()
+      return open ? rows[index] : progress < 0.18 ? ordinary : undefined
+    },
+    goal: () => items[index],
+    stop: () => cancelAnimationFrame(frame),
+  }
+}

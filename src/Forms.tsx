@@ -1,7 +1,7 @@
 import { Capacitor } from '@capacitor/core'
 import { useState, useLayoutEffect } from 'react'
 import { formatScanDiagnostic, summarizeScanDiagnostic, type ScanDiagnostic } from './diagnostic'
-import { directory, picGrabStore as store, type Theme } from './native/picgrabPlugin'
+import { directory, picGrabStore as store, type Directory } from './native/picgrabPlugin'
 import { reason, type useLibrary } from './useLibrary'
 export type Library = ReturnType<typeof useLibrary>
 export const root = 'Pictures/PicGrab/'
@@ -230,7 +230,7 @@ export function TimeForm({
   )
 }
 
-export type Creation = { parent?: Theme; siblings: Pick<Theme, 'name'>[]; select?: boolean }
+export type Creation = { parent?: Directory; siblings: Pick<Directory, 'name'>[] }
 export function Create({
   config,
   lib,
@@ -240,7 +240,7 @@ export function Create({
   lib: Library
   close: (created?: boolean) => void
 }) {
-  const { parent, siblings, select } = config
+  const { parent, siblings } = config
   const [name, set] = useState(''),
     [error, fail] = useState('')
   useLayoutEffect(() => {
@@ -264,28 +264,13 @@ export function Create({
           e.preventDefault()
           void lib.run(async () => {
             const valid = directory(name, siblings)
-            if (parent) {
-              await store.createSubfolder({ name: valid, themeId: parent.id })
-              await lib.refresh()
-              close(true)
-              return
-            }
-            const item = await store.createTheme({ name: valid })
-            if (select) {
-              try {
-                await lib.choose(item)
-              } catch (e) {
-                await lib.refresh()
-                close(false)
-                lib.selectionFailed(reason(e))
-                return
-              }
-            } else await lib.refresh()
+            await store.createDirectory({ name: valid, parentId: parent?.id ?? null })
+            await lib.refresh()
             close(true)
           }, fail)
         }}
       >
-        <h1 id="create-title">{parent ? '在「' + parent.name + '」中新建文件夹' : '新建主题'}</h1>
+        <h1 id="create-title">{parent ? '在「' + parent.name + '」中新建文件夹' : '新建文件夹'}</h1>
         <p>
           {parent ? parent.relativePath + '/' : '根目录 / '}{name.trim()}
         </p>
@@ -309,7 +294,7 @@ export function Create({
             取消
           </button>
           <button className="primary" disabled={lib.busy}>
-            {select ? '创建并选用' : '创建'}
+            创建
           </button>
         </footer>
       </form>
