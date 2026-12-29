@@ -12,7 +12,7 @@ from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
 
-def exercise(page, url):
+def exercise(page, url, entry):
     pending = []
     page.route("**/tile/*", lambda route: pending.append(route))
     page.goto(url)
@@ -82,19 +82,32 @@ def exercise(page, url):
         page.wait_for_timeout(160)
     assert cached.evaluate("e=>e.isConnected && e.naturalWidth === 200")
     assert not pending
-    anchor = page.locator('[data-entry="21"]')
+    anchor = page.locator(f'[data-entry="{entry}"]')
     top = anchor.bounding_box()["y"]
     anchor.click()
-    expect(page.locator(".viewer img")).to_have_attribute("alt", "tile21")
+    expect(page.locator(".viewer img")).to_have_attribute("alt", f"tile{entry}")
     page.locator(".viewer header button").first.click()
     expect(page.locator(".viewer")).to_have_count(0)
     assert abs(anchor.bounding_box()["y"] - top) < 1
-    for count in [77, 75, 73]:
-        page.evaluate("rows.splice(0,2);refreshRows()")
+    x = 100 if entry == 21 else 300
+    count = 79
+    for removed in [1, 1, 1, 1, 2, 2, 2]:
+        page.evaluate("n=>{rows.splice(0,n);refreshRows()}", removed)
+        count -= removed
         expect(photos).to_have_count(count)
         page.wait_for_timeout(160)
         expect(first).to_have_count(0)
-        assert abs(anchor.bounding_box()["y"] - top) < 1
+        hit = page.evaluate(
+            "x=>document.elementFromPoint(x,375).closest('.photo')?.dataset.entry", x
+        )
+        delta = anchor.bounding_box()["y"] - top
+        print("preview", entry, "remaining", count, "delta", delta, "hit", hit)
+        if count == 78:
+            page.touchscreen.tap(x, 375)
+            expect(page.locator(".viewer img")).to_have_attribute("alt", f"tile{entry}")
+            page.locator(".viewer header button").first.click()
+            expect(page.locator(".viewer")).to_have_count(0)
+        assert hit == str(entry) and abs(delta) < 1
     shift = anchor.bounding_box()["y"] - top
     print(
         "cold",
@@ -108,11 +121,16 @@ def exercise(page, url):
         heap(),
         flush=True,
     )
-    page.evaluate("rows[14].storedUri='/tile/new';refreshRows()")
+    page.evaluate(
+        "id=>{rows.find(p=>p.entryId===id).storedUri='/tile/new';refreshRows()}", entry
+    )
     changed = response()
     expect(anchor.locator("img")).to_have_attribute("src", "/tile/new")
     assert anchor.locator("img").evaluate("e=>!e.naturalWidth")
-    page.evaluate("rows[14].storedUri=tile(121).uri;refreshRows()")
+    page.evaluate(
+        "id=>{rows.find(p=>p.entryId===id).storedUri=tile(121).uri;refreshRows()}",
+        entry,
+    )
     expect(anchor.locator("img")).to_have_js_property("naturalWidth", 200)
     changed.abort()
     page.wait_for_timeout(200)
@@ -174,7 +192,12 @@ if __name__ == "__main__":
             )
             page.set_default_timeout(4000)
             try:
-                exercise(page, f"http://127.0.0.1:{port}")
+                for entry in [22, 21]:
+                    page.emulate_media(
+                        reduced_motion=os.getenv("REDUCED_MOTION", "no-preference")
+                    )
+                    exercise(page, f"http://127.0.0.1:{port}", entry)
+                    page.unroute_all()
             finally:
                 page.close()
                 browser.close()

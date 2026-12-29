@@ -1,7 +1,15 @@
 import { transition } from './transition'
 import { Capacitor } from '@capacitor/core'
 import { motion, useReducedMotion } from 'motion/react'
-import { useLayoutEffect, useRef, useState, type ComponentProps, type PointerEvent } from 'react'
+import {
+  Component,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+  type PointerEvent,
+  type ReactNode,
+} from 'react'
 import { distribute } from './layout'
 import type { PicGrabPhoto as Photo } from './native/picgrabPlugin'
 import { distance, type Point } from './targets'
@@ -51,11 +59,46 @@ type Props = {
   hiddenId?: number
   selected?: Map<number, Photo>
 }
+// Browser anchoring can pick the opposite column. Measure the last preview
+// immediately before React mutates the grid, so scrolling never uses a stale offset.
+type AnchorProps = { photos: Photo[]; children: ReactNode }
+class PreviewAnchor extends Component<AnchorProps> {
+  target?: HTMLButtonElement
+
+  getSnapshotBeforeUpdate(previous: AnchorProps) {
+    const node = this.target
+    if (previous.photos === this.props.photos || !node?.isConnected) return null
+    const feed = node.closest('.scroll')
+    if (!feed || feed.scrollTop <= 8) return null
+    const rect = node.getBoundingClientRect()
+    const viewport = feed.getBoundingClientRect()
+    if (rect.bottom <= viewport.top || rect.top >= viewport.bottom) return null
+    return { node, feed, top: rect.top }
+  }
+
+  componentDidUpdate(
+    _props: AnchorProps,
+    _state: unknown,
+    snapshot: ReturnType<PreviewAnchor['getSnapshotBeforeUpdate']>,
+  ) {
+    if (!this.target?.isConnected) this.target = undefined
+    if (!snapshot || !snapshot.node.isConnected) return
+    const { node, feed, top } = snapshot
+    const delta = node.getBoundingClientRect().top - top
+    if (Math.abs(delta) >= 1) feed.scrollTop += delta
+  }
+
+  render() {
+    return <section className="gallery">{this.props.children}</section>
+  }
+}
+
 export function Gallery({ photos, preview, press, origin, hiddenId, selected }: Props) {
   const reduced = useReducedMotion()
   const [columns] = useState(() => new Map<number, number>())
   const [first] = useState(() => new Set(photos.slice(0, 4).map((p) => p.entryId)))
 
+  const anchor = useRef<PreviewAnchor>(null)
   const cancel = useRef(() => {})
   const tapping = useRef(false)
   const pinned = new Map<Photo, number>()
@@ -148,7 +191,7 @@ export function Gallery({ photos, preview, press, origin, hiddenId, selected }: 
     window.addEventListener('resize', abort)
   }
   return (
-    <section className="gallery">
+    <PreviewAnchor ref={anchor} photos={photos}>
       {items.map((col, index) => (
         <div key={index}>
           {col.map(({ photo, ratio, number }) => {
@@ -185,7 +228,9 @@ export function Gallery({ photos, preview, press, origin, hiddenId, selected }: 
                   onContextMenu={(e) => e.preventDefault()}
                   onPointerDown={(e) => begin(e, photo)}
                   onClick={(e) => {
-                    if (!e.detail || tapping.current) preview({ photo, node: e.currentTarget })
+                    if (e.detail && !tapping.current) return
+                    if (!selected && anchor.current) anchor.current.target = e.currentTarget
+                    preview({ photo, node: e.currentTarget })
                   }}
                 >
                   {selected && (
@@ -199,7 +244,7 @@ export function Gallery({ photos, preview, press, origin, hiddenId, selected }: 
           })}
         </div>
       ))}
-    </section>
+    </PreviewAnchor>
   )
 }
 
