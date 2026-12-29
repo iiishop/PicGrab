@@ -710,7 +710,7 @@ aside button:last-child {
     transition: none !important;
   }
   button:active,
-  .hit,
+  .drop.hit,
   .selector i,
   .photo:hover img,
   button:hover {
@@ -767,4 +767,47 @@ nav [aria-pressed='true'] svg .folder-body {
 
 .directory-path {
   overflow-wrap: anywhere;
+}
+
+.panel > header {
+  gap: 14px;
+}
+.panel > .directory-strip {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  flex: none;
+  padding: 12px 24px 4px;
+  scrollbar-width: none;
+}
+.directory-strip button {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+  padding: 0 15px;
+  min-height: 44px;
+  background: white;
+  box-shadow: inset 0 0 0 1px var(--line);
+  font-size: 15px;
+}
+.directory-strip button:first-child {
+  color: var(--color-system-blue);
+  background: #e6f1ff;
+  box-shadow: none;
+}
+.directory-strip span {
+  max-width: 60vw;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.directory-strip + .scroll {
+  padding-top: 14px;
+}
+.directory-strip + .scroll h2 {
+  font-size: 26px;
+}
+.directory-strip + .scroll .tip {
+  margin: 4px 0 14px;
 }

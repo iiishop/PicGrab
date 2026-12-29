@@ -58,6 +58,144 @@ public class DirectoryTest {
         }
     }
 
+    private Uri copy(PhotoStore store, String id) throws Exception {
+        Uri uri = Uri.parse(store.one(Ledger.PHOTO + "WHERE media_id=?", id).getString("storedUri"));
+        fixtures.add(uri);
+        readable(uri);
+        return uri;
+    }
+
+    @Test public void upgradeSavedQueueAndReplayPhoneChangeBeforeFlush() throws Exception {
+        File dir = Files.createTempDirectory(app.getCacheDir().toPath(), "queue-").toFile();
+        Context isolated = new ContextWrapper(app) {
+            @Override public File getNoBackupFilesDir() { return dir; }
+        };
+        File queue = new File(dir, "transfer_queue.db");
+        try {
+            try (SQLiteDatabase db = SQLiteDatabase.openOrCreateDatabase(queue, null)) {
+                db.execSQL(TransferLedger.SCHEMA[0].replace(",phone_relative_dir TEXT", ""));
+                db.execSQL("INSERT INTO transfer_jobs(job_id,media_id,relative_dir,file_name,source_uri,state," +
+                        "eligible_at_ms,created_at_ms,updated_at_ms,remote_path) VALUES('j',1,'甲','a.png'," +
+                        "'src','saved',0,0,0,'甲/a.png')");
+                db.setVersion(1);
+            }
+            try (PhotoStore photos = new PhotoStore(isolated)) {
+                photos.createDirectory(null, "乙");
+                photos.db().execSQL(Ledger.DISCOVER, new Object[]{1, "src", "a.png", 1, 1, 1, 1});
+                photos.db().execSQL(Ledger.MOVE, new Object[]{1, 1, "copy", 1});
+                photos.db().execSQL("INSERT INTO location_changes VALUES(1)");
+            }
+            try (TransferHub hub = new TransferHub(isolated)) {
+                assertNull(hub.snapshot(1).items.get(0).phoneRelativeDir);
+                assertEquals(0, hub.flush((job,path,name,h,n,in) -> {
+                    throw new AssertionError("已传文件不应重传");
+                }, null).attempted);
+                TransferEngine.Job saved = hub.snapshot(1).items.get(0);
+                assertEquals("saved", saved.state);
+                assertEquals("甲/a.png", saved.remotePath);
+                assertEquals("乙", saved.phoneRelativeDir);
+            }
+        } finally {
+            SQLiteDatabase.deleteDatabase(new File(dir, "picgrab.db"));
+            SQLiteDatabase.deleteDatabase(queue);
+            dir.delete();
+        }
+    }
+
+    @Test public void twoPhotosMoveBackUndoAndReopenWithoutOriginal() throws Exception {
+        File dir = Files.createTempDirectory(app.getCacheDir().toPath(), "moves-").toFile();
+        Context isolated = new ContextWrapper(app) {
+            @Override public File getNoBackupFilesDir() { return dir; }
+        };
+        try {
+            Uri a = image("Pictures/"), b = image("Pictures/");
+            String id = a.getLastPathSegment(), second = b.getLastPathSegment();
+            String top, child;
+            try (PhotoStore store = new PhotoStore(isolated); TransferHub hub = new TransferHub(isolated)) {
+                Archives archives = new Archives(isolated, store, hub);
+                for (Uri uri : fixtures) store.db().execSQL(Ledger.DISCOVER,
+                        new Object[]{uri.getLastPathSegment(), uri.toString(), "fixture.png", 8, 8, 1, 1});
+                top = store.createDirectory(null, "甲").getString("id");
+                archives.defer(id, true);
+                assertEquals(1, store.state(true).getInt("deferredCount"));
+                assertEquals(1, store.state(true).getJSONArray("photos").length());
+                assertEquals(2, store.directoryPhotos(null, true).getJSONArray("photos").length());
+                assertTrue(archives.sort(id, top).getBoolean("wasDeferred"));
+                archives.undoMove(id, top, null, true, top);
+                assertEquals(0, store.directory(top).getInt("sortCount"));
+                assertEquals(1, store.state(true).getInt("deferredCount"));
+                archives.defer(id, false);
+                archives.sort(id, top);
+                archives.sort(second, top);
+                assertEquals(2, store.directory(top).getInt("photoCount"));
+                Uri before = copy(store, id);
+                assertEquals(1, resolver.delete(a, null, null));
+                child = store.createDirectory(top, "头像").getString("id");
+                archives.sort(id, child);
+                assertFalse(exists(before));
+                Uri nested = copy(store, id);
+                assertFalse(archives.back(id).getBoolean("countedSort"));
+                assertFalse(exists(nested));
+                assertThrows(IllegalArgumentException.class, () -> archives.undoMove(id, child, top, false, child));
+                archives.undoMove(id, top, child, false, null);
+                copy(store, id);
+                assertEquals(2, store.directory(top).getInt("sortCount"));
+                assertEquals(1, store.directory(child).getInt("sortCount"));
+                assertEquals(2, hub.snapshot(10).waiting);
+            }
+            try (PhotoStore store = new PhotoStore(isolated); TransferHub hub = new TransferHub(isolated)) {
+                Archives archives = new Archives(isolated, store, hub);
+                archives.recover();
+                assertEquals(1, store.directory(top).getInt("photoCount"));
+                assertEquals(1, store.directory(child).getInt("photoCount"));
+                try (TransferStore queue = new TransferStore(isolated)) {
+                    assertEquals("甲/头像", queue.findByMediaId(Long.parseLong(id)).relativeDir);
+                }
+                for (int mode : new int[]{0, 2}) {
+                    Uri orphan = image("Pictures/PicGrab/甲/");
+                    store.db().execSQL("INSERT INTO transfers VALUES(?,?,?)", new Object[]{id, orphan.toString(), mode});
+                    archives.recover();
+                    assertFalse(exists(orphan));
+                    copy(store, id);
+                }
+                archives.undoMove(id, child, top, false, child);
+                assertEquals(0, store.directory(child).getInt("sortCount"));
+                archives.back(id);
+                Uri root = copy(store, id);
+                try (android.database.Cursor c = resolver.query(root, new String[]{Media.RELATIVE_PATH}, null, null, null)) {
+                    assertTrue(c.moveToFirst());
+                    assertEquals("Pictures/PicGrab/", c.getString(0));
+                }
+                long now = System.currentTimeMillis();
+                store.apply(Scan.boot(now, now, now), null);
+                assertEquals(1, store.state(true).getJSONArray("photos").length());
+                assertEquals(1, hub.snapshot(10).waiting);
+                archives.sort(id, top);
+                assertFalse(exists(root));
+                copy(store, id);
+                archives.back(second);
+                assertTrue(store.one(Ledger.PHOTO + "WHERE media_id=?", second).isNull("storedUri"));
+                readable(b);
+                assertEquals(1, hub.snapshot(10).waiting);
+                assertEquals(0, store.list("SELECT * FROM transfers").length());
+
+                // A crash after returning to root can outlive the original.
+                Uri last = image("Pictures/PicGrab/甲/");
+                store.db().execSQL("INSERT INTO transfers VALUES(?,?,1)", new Object[]{second, last.toString()});
+                assertEquals(1, resolver.delete(b, null, null));
+                archives.recover();
+                copy(store, second);
+                assertFalse(exists(last));
+                assertEquals(0, store.list("SELECT * FROM transfers").length());
+            }
+        } finally {
+            for (Uri uri : fixtures) if (exists(uri)) resolver.delete(uri, null, null);
+            SQLiteDatabase.deleteDatabase(new File(dir, "picgrab.db"));
+            SQLiteDatabase.deleteDatabase(new File(dir, "transfer_queue.db"));
+            dir.delete();
+        }
+    }
+
     @Test public void upgradeImportArchiveAndReopen() throws Exception {
         File dir = Files.createTempDirectory(app.getCacheDir().toPath(), "directory-").toFile();
         Context isolated = new ContextWrapper(app) {
@@ -171,7 +309,8 @@ public class DirectoryTest {
                 store.apply(event, new ArrayList<>());
                 assertEquals(1, store.state(true).getJSONArray("photos").length());
                 store.db().execSQL("UPDATE app_config SET active_theme_id=1");
-                assertEquals(0, store.state(true).getJSONArray("photos").length());
+                assertEquals(0, store.inbox("1").length());
+                assertEquals(1, store.state(true).getJSONArray("photos").length());
                 store.db().execSQL("UPDATE app_config SET active_theme_id=NULL");
                 assertEquals(1, resolver.delete(a, null, null));
             }

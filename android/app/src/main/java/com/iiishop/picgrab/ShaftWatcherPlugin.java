@@ -42,7 +42,7 @@ public class ShaftWatcherPlugin extends Plugin {
     @Override public void load() {
         store = new PhotoStore(getContext());
         transfers = TransferHub.get(getContext());
-        archives = new Archives(getContext(), store, transfers::cancelForUndo);
+        archives = new Archives(getContext(), store, transfers);
     }
 
     private boolean hasAccess() {
@@ -248,6 +248,62 @@ public class ShaftWatcherPlugin extends Plugin {
         });
     }
 
+    private static String directoryId(PluginCall call, String key) {
+        if (!call.getData().has(key)) throw new IllegalArgumentException("缺少目录参数");
+        return call.getData().isNull(key) ? null : id(call, key);
+    }
+
+    @PluginMethod public void listDirectories(PluginCall call) {
+        run(call, () -> new JSObject().put("directories", store.directories()));
+    }
+
+    @PluginMethod public void createDirectory(PluginCall call) {
+        run(call, () -> store.createDirectory(directoryId(call, "parentId"), call.getString("name")));
+    }
+
+    @PluginMethod public void listDirectoryPhotos(PluginCall call) {
+        run(call, () -> store.directoryPhotos(directoryId(call, "directoryId"), call.getBoolean("includeDeferred", false)));
+    }
+
+    @PluginMethod public void sortPhoto(PluginCall call) {
+        run(call, () -> {
+            if (!hasAccess()) throw new SecurityException();
+            return archives.sort(id(call, "mediaId"), id(call, "targetDirectoryId"));
+        });
+    }
+
+    @PluginMethod public void returnPhotoToParent(PluginCall call) {
+        run(call, () -> {
+            if (!hasAccess()) throw new SecurityException();
+            return archives.back(id(call, "mediaId"));
+        });
+    }
+
+    @PluginMethod public void deferPhoto(PluginCall call) {
+        run(call, () -> {
+            if (!hasAccess()) throw new SecurityException();
+            archives.defer(id(call, "mediaId"), true);
+            return null;
+        });
+    }
+
+    @PluginMethod public void restoreDeferredPhoto(PluginCall call) {
+        run(call, () -> {
+            archives.defer(id(call, "mediaId"), false);
+            return null;
+        });
+    }
+
+    @PluginMethod public void undoMove(PluginCall call) {
+        run(call, () -> {
+            if (!hasAccess()) throw new SecurityException();
+            archives.undoMove(id(call, "mediaId"), directoryId(call, "expectedDirectoryId"),
+                    directoryId(call, "restoreDirectoryId"), call.getBoolean("restoreDeferred", false),
+                    call.getData().isNull("decrementDirectoryId") ? null : id(call, "decrementDirectoryId"));
+            return null;
+        });
+    }
+
     @PluginMethod public void listThemes(PluginCall call) {
         run(call, () -> new JSObject().put("themes", store.themes()));
     }
@@ -305,14 +361,6 @@ public class ShaftWatcherPlugin extends Plugin {
             String mediaId = id(call, "mediaId");
             String subfolderId = id(call, "subfolderId");
             archives.archive(mediaId, subfolderId);
-            String relativeDir = store.relativePath(subfolderId);
-            JSObject photo = store.one(Ledger.PHOTO + "WHERE media_id=?", mediaId);
-            transfers.enqueue(
-                    Long.parseLong(mediaId),
-                    relativeDir,
-                    photo.optString("displayName"),
-                    photo.isNull("storedUri") ? null : photo.optString("storedUri"),
-                    photo.optString("uri"));
             return null;
         });
     }
@@ -321,7 +369,6 @@ public class ShaftWatcherPlugin extends Plugin {
         run(call, () -> {
             if (!hasAccess()) throw new SecurityException();
             String mediaId = id(call, "mediaId");
-            transfers.cancelForUndo(Long.parseLong(mediaId));
             archives.undo(mediaId);
             refresh();
             return null;

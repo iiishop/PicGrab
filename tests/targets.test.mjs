@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { ring, tracker, distance, arc } from '../src/targets.ts'
+import { ring, tracker, distance, arc, rank, dockGeometry, dockHit, spring } from '../src/targets.ts'
 import { distribute } from '../src/layout.ts'
 
 const bounds = { left: 0, right: 412, top: 24, bottom: 890 }
@@ -10,17 +10,17 @@ test('all corner presses retain safe target envelopes and an exclusive bottom ac
     for (const x of [0, 206, 412])
       for (const y of [24, 457, 890]) {
         const c = ring({ x, y }, bounds, folders.slice(0, n))
-        assert.equal(c.targets.length, Math.min(n, 7) + 1)
+        assert.equal(c.targets.length, Math.min(n, 6) + 1)
         assert.equal(c.targets.at(-1).angle, 180)
         assert.ok(!c.targets.at(-1).folder)
         assert.equal(c.targets.filter((t) => t.more).length, Number(n > 6))
         assert.deepEqual(
           c.targets.flatMap((t) => (t.folder ? [t.folder.id] : [])),
-          folders.slice(0, Math.min(n, 6)).map((f) => f.id),
+          folders.slice(0, n > 6 ? 5 : n).map((f) => f.id),
         )
         for (const t of c.targets) {
           assert.ok(t.x >= 50 && t.x <= 362 && t.y >= 138 && t.y <= 784)
-          for (const other of c.targets) if (t !== other) assert.ok(distance(t, other) > 76)
+          for (const other of c.targets) if (t !== other) assert.ok(distance(t, other) > 75)
         }
       }
 })
@@ -31,10 +31,10 @@ test('recentered target cannot be chosen before leaving, hysteresis and cancel u
   assert.equal(hit({ x: 61, y: 400 }).moved, false)
   assert.equal(hit({ x: 65, y: 400 }).selected, undefined)
   assert.equal(hit(c).selected, undefined)
-  assert.equal(hit({ x: 83, y: 400 }).selected, undefined)
-  assert.equal(hit({ x: 82, y: 400 }).selected.folder.id, 1)
-  assert.equal(hit({ x: 88, y: 400 }).selected.folder.id, 1)
-  assert.equal(hit({ x: 89, y: 400 }).selected, undefined)
+  assert.equal(hit({ x: 83, y: 393 }).selected, undefined)
+  assert.equal(hit({ x: 82, y: 393 }).selected.folder.id, 2)
+  assert.equal(hit({ x: 88, y: 393 }).selected.folder.id, 2)
+  assert.equal(hit({ x: 89, y: 393 }).selected, undefined)
   assert.equal(hit(c.targets.at(-2)).selected.more, true)
   assert.equal(hit(c.targets.at(-1)).selected.angle, 180)
   assert.equal(hit(c).selected, undefined)
@@ -63,13 +63,45 @@ test('short drags and overshoot select the nearest drop, with a stable boundary 
   const origin = { x: 206, y: 457 }
   const { targets } = ring(origin, bounds, folders)
   const hit = tracker(origin, targets)
-  const up = targets.find(t => t.angle === 0)
-  const right = targets.find(t => t.angle === 45)
-  assert.equal(hit({ x: 206, y: 400 }).selected, up)
-  assert.equal(hit({ x: 206, y: 310 }).selected, up)
-  assert.equal(hit({ x: 245, y: 365 }).selected, up)
-  assert.equal(hit({ x: 260, y: 375 }).selected, right)
+  const up = targets.find((t) => t.angle === 38)
+  const right = targets.find((t) => t.angle === 86)
+  assert.equal(hit({ x: 242, y: 412 }).selected, up)
+  assert.equal(hit({ x: 295, y: 340 }).selected, up)
+  assert.equal(hit({ x: 299, y: 410 }).selected, up)
+  assert.equal(hit({ x: 300, y: 427 }).selected, right)
   assert.equal(hit(origin).selected, undefined)
   assert.equal(hit({ x: 206, y: 510 }).selected.angle, 180)
   assert.equal(hit({ x: 206, y: 650 }).selected, undefined)
+})
+
+test('frequency, stable ties and overflow slot', () => {
+  const dirs = folders.map(({ id }) => ({ id, sortCount: Number(id === 7), createdAtMs: Number(id === 0) }))
+  assert.deepEqual(
+    rank(dirs).map((d) => d.id),
+    [7, 1, 2, 3, 4, 5, 6, 8, 0],
+  )
+  const { targets } = ring({ x: 390, y: 460 }, bounds, rank(dirs))
+  assert.deepEqual(
+    targets.map((t) => t.angle),
+    [-38, 38, -86, 86, -132, 132, 180],
+  )
+  assert.equal(targets[5].more, true)
+})
+test('dock corridor is neutral, hits use rest rows and retain a 3px boundary', () => {
+  const g = dockGeometry({ x: 335, y: 400 }, 412, 915, 18)
+  assert.ok(g.left - g.pivot >= 56)
+  for (let y = g.top; y <= g.bottom; y++) assert.equal(dockHit(g, { x: g.left - 1, y }, 0, 0), -1)
+  assert.equal(dockHit(g, { x: 390, y: g.top + 62 }, 0, 0), 0)
+  assert.equal(dockHit(g, { x: 390, y: g.top + 64 }, 0, 0), 1)
+  assert.equal(dockHit(g, { x: 390, y: g.bottom - 1 }, g.max, -1), 17)
+})
+test('spring preserves velocity on mid-flight reversals and settles', () => {
+  let [p, v] = spring(0, 0, true, 0.05)
+  const [q, w] = spring(p, v, false, 0.005)
+  assert.ok(q > p && w > 0)
+  ;[p, v] = spring(q, w, false, 0.05)
+  assert.ok(v < 0)
+  assert.ok(spring(p, v, true, 0.001)[0] < p)
+  for (let i = 0; i < 60; i++) [p, v] = spring(p, v, true, 0.016)
+  assert.equal(p, 1)
 })

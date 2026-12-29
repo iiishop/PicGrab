@@ -18,6 +18,7 @@ final class TransferEngine {
         final String jobId;
         final long mediaId;
         final String relativeDir;
+        final String phoneRelativeDir;
         final String fileName;
         final String storedUri;
         final String sourceUri;
@@ -35,7 +36,8 @@ final class TransferEngine {
         Job(String jobId, long mediaId, String relativeDir, String fileName,
                 String storedUri, String sourceUri, String sha256, long sizeBytes,
                 String state, long eligibleAtMs, long createdAtMs, long updatedAtMs,
-                int attempts, String remotePath, String lastError, String lastErrorCode) {
+                int attempts, String remotePath, String lastError, String lastErrorCode, String phoneRelativeDir) {
+            this.phoneRelativeDir = phoneRelativeDir;
             this.jobId = jobId;
             this.mediaId = mediaId;
             this.relativeDir = relativeDir;
@@ -93,6 +95,7 @@ final class TransferEngine {
         Job findByMediaId(long mediaId);
         void upsertJob(Job job);
         int deleteWaitingByMediaId(long mediaId);
+        void reconcileLocations();
         int recoverSending(long nowMs);
         List<Job> listEligibleWaiting(long nowMs);
         void updateHashAndSize(String jobId, String sha256, long sizeBytes, long nowMs);
@@ -108,6 +111,14 @@ final class TransferEngine {
     @FunctionalInterface
     interface Listener {
         void onChanged(Snapshot snapshot);
+    }
+
+    private boolean flushing;
+    // A photo commit succeeded but its queue write may need replay before any new claim.
+    private boolean pendingLocations;
+
+    synchronized void pendingLocations(boolean pending) {
+        pendingLocations = pending;
     }
 
     private final Store store;
@@ -130,32 +141,35 @@ final class TransferEngine {
             throw new IllegalArgumentException("缺少本地图片来源");
         }
         Job existing = store.findByMediaId(mediaId);
-        if (existing != null && TransferLedger.STATE_SAVED.equals(existing.state)
-                && normalizedDir.equals(existing.relativeDir)) {
-            return existing;
-        }
-        String jobId = existing != null && TransferLedger.STATE_WAITING.equals(existing.state)
-                ? existing.jobId
-                : UUID.randomUUID().toString();
-        Job job = new Job(
-                jobId,
-                mediaId,
-                normalizedDir,
-                normalizedName,
-                storedUri,
-                sourceUri,
-                null,
-                0L,
-                TransferLedger.STATE_WAITING,
-                nowMs + undoHoldMs,
-                nowMs,
-                nowMs,
-                0,
-                null,
-                null,
-                null);
+        if (existing != null) return updatePhoneLocation(mediaId, normalizedDir, storedUri, nowMs);
+        Job job = new Job(UUID.randomUUID().toString(), mediaId, normalizedDir, normalizedName,
+                storedUri, sourceUri, null, 0, TransferLedger.STATE_WAITING, nowMs + undoHoldMs,
+                nowMs, nowMs, 0, null, null, null, normalizedDir);
         store.upsertJob(job);
         return job;
+    }
+
+    synchronized Job updatePhoneLocation(long mediaId, String dir, String uri, long nowMs) {
+        Job j = store.findByMediaId(mediaId);
+        if (j == null) return null;
+        String phone = dir == null || dir.isEmpty() ? "" : TransferLedger.normalizeRelativeDir(dir);
+        boolean saved = TransferLedger.STATE_SAVED.equals(j.state);
+        boolean sending = TransferLedger.STATE_SENDING.equals(j.state);
+        boolean paused = "TARGET_CHANGED".equals(j.lastErrorCode);
+        if (!saved && !sending && phone.isEmpty()) {
+            store.deleteWaitingByMediaId(mediaId);
+            return null;
+        }
+        // A receipt and an active stream both describe the original destination.
+        Job next = saved || sending
+                ? new Job(j.jobId, mediaId, j.relativeDir, j.fileName, saved ? j.storedUri : uri,
+                    j.sourceUri, j.sha256, j.sizeBytes, j.state, saved ? j.eligibleAtMs : nowMs + undoHoldMs,
+                    j.createdAtMs, nowMs, j.attempts, j.remotePath, j.lastError, j.lastErrorCode, phone)
+                : new Job(j.jobId, mediaId, phone, j.fileName, uri, j.sourceUri, null, 0,
+                    paused ? j.state : TransferLedger.STATE_WAITING, nowMs + undoHoldMs, j.createdAtMs,
+                    nowMs, j.attempts, null, paused ? j.lastError : null, paused ? j.lastErrorCode : null, phone);
+        store.upsertJob(next);
+        return next;
     }
 
     synchronized boolean cancelForUndo(long mediaId) {
@@ -163,7 +177,10 @@ final class TransferEngine {
     }
 
     synchronized int recoverOnBoot(long nowMs) {
-        return store.recoverSending(nowMs);
+        if (flushing) return 0;
+        int count = store.recoverSending(nowMs);
+        store.reconcileLocations();
+        return count;
     }
 
     synchronized int retryFailed(long nowMs) {
@@ -183,17 +200,38 @@ final class TransferEngine {
     }
 
     FlushResult flush(long nowMs, TransferTarget.ContentOpener opener, TransferTarget target, Listener listener) {
-        synchronized (this) {
-            store.recoverSending(nowMs);
-        }
         List<Job> due;
         synchronized (this) {
+            if (pendingLocations) throw new IllegalStateException("手机位置待同步");
+            if (flushing) return new FlushResult(0, 0, 0, false, "");
+            recoverOnBoot(nowMs);
             due = store.listEligibleWaiting(nowMs);
+            flushing = true;
         }
+        try {
+            return send(due, nowMs, opener, target, listener);
+        } finally {
+            synchronized (this) {
+                flushing = false;
+            }
+        }
+    }
+
+    private boolean current(Job job, long nowMs) {
+        if (pendingLocations) return false;
+        Job live = store.findByMediaId(job.mediaId);
+        return live != null && live.jobId.equals(job.jobId) && TransferLedger.STATE_WAITING.equals(live.state)
+                && live.eligibleAtMs <= nowMs && live.relativeDir.equals(job.relativeDir)
+                && java.util.Objects.equals(live.storedUri, job.storedUri);
+    }
+
+    private FlushResult send(List<Job> due, long nowMs, TransferTarget.ContentOpener opener,
+            TransferTarget target, Listener listener) {
         int attempted = 0;
         int saved = 0;
         int failed = 0;
         for (Job job : due) {
+            synchronized (this) { if (!current(job, nowMs)) continue; }
             attempted++;
             String sha256 = job.sha256;
             long sizeBytes = job.sizeBytes;
@@ -203,11 +241,13 @@ final class TransferEngine {
                     sha256 = digest.sha256;
                     sizeBytes = digest.sizeBytes;
                     synchronized (this) {
+                        if (!current(job, nowMs)) continue;
                         store.updateHashAndSize(job.jobId, sha256, sizeBytes, nowMs);
                     }
                 } catch (IOException error) {
-                    failed++;
                     synchronized (this) {
+                        if (!current(job, nowMs)) continue;
+                        failed++;
                         store.markFailed(job.jobId, "本地图片不可读，请检查照片权限和文件",
                                 TransferTarget.FailureKind.SOURCE_MISSING.name(), nowMs);
                     }
@@ -216,12 +256,28 @@ final class TransferEngine {
                 }
             }
 
+            // Pin the source before exposing sending. A concurrent move can then unlink the old copy.
+            InputStream stream;
             synchronized (this) {
-                store.markSending(job.jobId, nowMs);
+                if (!current(job, nowMs)) continue;
+                try {
+                    stream = openLocal(opener, job.storedUri, job.sourceUri);
+                } catch (IOException error) {
+                    failed++;
+                    store.markFailed(job.jobId, "本地图片不可读", TransferTarget.FailureKind.SOURCE_MISSING.name(), nowMs);
+                    notifyListener(listener);
+                    continue;
+                }
+                try {
+                    store.markSending(job.jobId, nowMs);
+                } catch (RuntimeException failure) {
+                    try { stream.close(); } catch (IOException close) { failure.addSuppressed(close); }
+                    throw failure;
+                }
             }
-            notifyListener(listener);
-
-            try (InputStream content = openLocal(opener, job.storedUri, job.sourceUri)) {
+            boolean confirmed = false;
+            try (InputStream content = stream) {
+                notifyListener(listener);
                 TransferTarget.WriteReceipt receipt = target.writeVerified(
                         job.jobId, job.relativeDir, job.fileName, sha256, sizeBytes, content);
                 if (receipt == null || !receipt.verified || receipt.remotePath == null
@@ -229,6 +285,7 @@ final class TransferEngine {
                     throw new TransferTarget.TransferException(
                             TransferTarget.FailureKind.VERIFY_FAILED, "电脑端未确认文件已完整写入，请重试");
                 }
+                confirmed = true;
                 saved++;
                 synchronized (this) {
                     store.markSaved(job.jobId, receipt.remotePath, nowMs);
@@ -240,6 +297,7 @@ final class TransferEngine {
                 if (failure.kind == TransferTarget.FailureKind.OFFLINE) {
                     synchronized (this) {
                         store.markWaitingOffline(job.jobId, msg, failure.kind.name(), nowMs);
+                        store.reconcileLocations();
                     }
                     notifyListener(listener);
                     return new FlushResult(attempted, saved, failed, true, msg);
@@ -247,6 +305,7 @@ final class TransferEngine {
                 failed++;
                 synchronized (this) {
                     store.markFailed(job.jobId, msg, failure.kind.name(), nowMs);
+                    store.reconcileLocations();
                 }
                 notifyListener(listener);
                 if (failure.kind == TransferTarget.FailureKind.AUTH_FAILED
@@ -254,11 +313,13 @@ final class TransferEngine {
                     return new FlushResult(attempted, saved, failed, false, msg);
                 }
             } catch (IOException error) {
+                if (confirmed) continue;
                 failed++;
                 String msg = error.getMessage() != null && !error.getMessage().isEmpty()
                         ? error.getMessage() : "读取或传输图片失败，请重试";
                 synchronized (this) {
                     store.markFailed(job.jobId, msg, TransferTarget.FailureKind.IO_ERROR.name(), nowMs);
+                    store.reconcileLocations();
                 }
                 notifyListener(listener);
             }

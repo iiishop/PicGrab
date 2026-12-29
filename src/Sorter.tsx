@@ -2,25 +2,23 @@ import { easing as ease } from './transition'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useReducedMotion } from 'motion/react'
-import { center, point, src, type Press } from './Gallery'
-import { arc, distance, dropTransform, ring, tracker, type Point, type Target } from './targets'
-import type { Subfolder, Theme } from './native/picgrabPlugin'
+import { center, src, type Press } from './Gallery'
+import { dock } from './dock'
+import { dockWidth, arc, distance, dropTransform, ring, tracker, type Point, type Target } from './targets'
+import type { Directory } from './native/picgrabPlugin'
 
 type Props = {
   press: Press
-  theme: Theme
-  folders: Subfolder[]
+  path: string
+  bottom: string
+  folders: Directory[]
   close: () => void
   create: () => void
-  commit: (folder: Subfolder | undefined, done: (success: boolean) => void) => void
+  commit: (folder: Directory | undefined, done: (success: boolean) => void) => void
   covered: boolean
 }
 const shift = (a: Point, b: Point) => `translate(${b.x - a.x}px,${b.y - a.y}px)`
 const pos = (p: Point) => ({ left: p.x, top: p.y })
-const label = (t: Target) => t.folder?.name ?? (t.more ? '更多' : '不属于此主题')
-function short(name: string) {
-  return name.length > 10 ? name.slice(0, 5) + '…' + name.slice(-4) : name
-}
 export function FolderIcon() {
   return (
     <svg
@@ -40,7 +38,13 @@ export function FolderIcon() {
 }
 
 // The portal may close immediately. These decorative layers own their lifetimes.
-function light(kind: 'gather' | 'trail' | 'arrival', p: Point, frames: Keyframe[], duration: number, delay = 0) {
+function light(
+  kind: 'gather' | 'trail' | 'arrival',
+  p: Point,
+  frames: Keyframe[],
+  duration: number,
+  delay = 0,
+) {
   const layer = document.createElement('div')
   layer.className = 'sort-light ' + kind
   layer.setAttribute('aria-hidden', 'true')
@@ -53,11 +57,16 @@ function light(kind: 'gather' | 'trail' | 'arrival', p: Point, frames: Keyframe[
 
 function gather(glow: HTMLElement) {
   const { left, width, top } = glow.getBoundingClientRect()
-  light('gather', { x: left + width / 2, y: top + 55 }, [
-    { transform: 'scale(1, 1)', opacity: 0.6 },
-    { transform: 'scale(.28, 2.5)', opacity: 1, offset: 0.68 },
-    { transform: 'scale(.07, 3)', opacity: 0 },
-  ], 220)
+  light(
+    'gather',
+    { x: left + width / 2, y: top + 55 },
+    [
+      { transform: 'scale(1, 1)', opacity: 0.6 },
+      { transform: 'scale(.28, 2.5)', opacity: 1, offset: 0.68 },
+      { transform: 'scale(.07, 3)', opacity: 0 },
+    ],
+    220,
+  )
 }
 
 function depart(image: HTMLElement, goal: HTMLElement, archive: boolean, reduced: boolean) {
@@ -78,6 +87,7 @@ function depart(image: HTMLElement, goal: HTMLElement, archive: boolean, reduced
       pointerEvents: 'none',
       animation: 'none',
       transform: 'none',
+      translate: 'none',
       zIndex: 50,
     })
     document.body.append(clone)
@@ -85,6 +95,20 @@ function depart(image: HTMLElement, goal: HTMLElement, archive: boolean, reduced
   }
   const drop = copy(goal, d),
     pic = copy(image, s)
+  const row = goal.classList.contains('dock-item')
+  if (row) {
+    const rect = goal.getBoundingClientRect()
+    Object.assign(drop.style, {
+      left: 'auto',
+      right: '0',
+      margin: '0',
+      top: d.y - 22 + 'px',
+      opacity: '1',
+      width: dockWidth + 'px',
+      height: '44px',
+      scale: String(rect.width / dockWidth),
+    })
+  }
   const duration = reduced ? 100 : 500
   if (!reduced) {
     const path = archive
@@ -96,15 +120,21 @@ function depart(image: HTMLElement, goal: HTMLElement, archive: boolean, reduced
       for (let i = 0; i < 4; i++) {
         const frames = path.map((frame, index) => ({
           ...frame,
-          opacity: Math.sin(Math.PI * index / (path.length - 1)) * (1 - i * 0.2),
+          opacity: Math.sin((Math.PI * index) / (path.length - 1)) * (1 - i * 0.2),
         }))
         light('trail', s, frames, duration, 24 + i * 28)
       }
-      light('arrival', d, [
-        { transform: 'scale(.7)', opacity: 0 },
-        { transform: 'scale(1)', opacity: 1, offset: 0.28 },
-        { transform: 'scale(1.85)', opacity: 0 },
-      ], 260, 440)
+      light(
+        'arrival',
+        d,
+        [
+          { transform: 'scale(.7)', opacity: 0 },
+          { transform: 'scale(1)', opacity: 1, offset: 0.28 },
+          { transform: 'scale(1.85)', opacity: 0 },
+        ],
+        260,
+        440,
+      )
       drop.animate(
         [
           { transform: 'scale(1.06)' },
@@ -129,7 +159,8 @@ function depart(image: HTMLElement, goal: HTMLElement, archive: boolean, reduced
   }).onfinish = () => drop.remove()
 }
 
-export function Sorter({ press, theme, folders, close, create, commit, covered }: Props) {
+export function Sorter({ press, path, bottom, folders, close, create, commit, covered }: Props) {
+  const label = (t: Target) => t.folder?.name ?? (t.more ? '…' : bottom)
   const reduced = !!useReducedMotion()
   const { photo, node, start, id } = press
   const [layout, setLayout] = useState<ReturnType<typeof ring>>()
@@ -143,9 +174,21 @@ export function Sorter({ press, theme, folders, close, create, commit, covered }
   const root = useRef<HTMLDivElement>(null),
     pic = useRef<HTMLImageElement>(null)
   const list = mode === 'more' || mode === 'list'
+  const [snapshot, freeze] = useState(folders)
+  const rows: Target[] = snapshot.map((folder) => ({ folder, x: innerWidth - dockWidth / 2, y: 0, angle: 0 }))
   useLayoutEffect(() => {
-    setLayout(ring(start, root.current!.getBoundingClientRect(), folders))
-  }, [folders])
+    if (!active.current && !covered && !locked.current) freeze(folders)
+  }, [folders, covered])
+  useLayoutEffect(() => {
+    const bounds = root.current!.getBoundingClientRect()
+    setLayout(
+      ring(
+        { x: start.x - bounds.left, y: start.y - bounds.top },
+        { left: 0, top: 0, right: bounds.width, bottom: bounds.height },
+        snapshot,
+      ),
+    )
+  }, [snapshot])
   function cancel(immediate = false) {
     if (locked.current) return
     locked.current = true
@@ -165,11 +208,16 @@ export function Sorter({ press, theme, folders, close, create, commit, covered }
       duration: reduced ? 100 : 150,
       easing: ease,
     }).onfinish = close
-    if (!reduced)
+    if (!reduced) {
+      img.animate([{ translate: getComputedStyle(img).translate }, { translate: 'none' }], {
+        duration: 150,
+        easing: ease,
+      })
       img.animate([{ transform: getComputedStyle(img).transform }, { transform: to }], {
         duration: 150,
         easing: ease,
       })
+    }
   }
   function choose(t: Target, goal: HTMLElement) {
     if (locked.current || covered) return
@@ -181,14 +229,33 @@ export function Sorter({ press, theme, folders, close, create, commit, covered }
     locked.current = true
     highlight(t)
     const glow = root.current?.querySelector<HTMLElement>('.selection-light .glow')
-    if (mode === 'drag' && t.folder && !reduced && glow) gather(glow)
+    if (goal.classList.contains('dock-item') && !reduced) {
+      goal.animate([{ scale: '1' }, { scale: '1.055' }, { scale: '1' }], { duration: 175 })
+    }
     write(true)
     const timer = window.setTimeout(() => wait(true), 200)
     commit(t.folder, (success) => {
       clearTimeout(timer)
       if (success) {
-        if (pic.current && goal.isConnected && !document.hidden)
+        if (pic.current && goal.isConnected && !document.hidden) {
+          if (mode === 'drag' && t.folder && !reduced && glow) {
+            gather(glow)
+            const rect = glow.getBoundingClientRect()
+            const from = { x: rect.x + rect.width / 2, y: rect.y + 55 }
+            const path = arc(from, center(goal), center(pic.current))
+            light(
+              'trail',
+              from,
+              path.map((step, i) => ({
+                ...step,
+                opacity: Math.sin((Math.PI * i) / (path.length - 1)),
+              })),
+              450,
+              100,
+            )
+          }
           depart(pic.current, goal, !!t.folder, reduced)
+        }
         close()
       } else {
         locked.current = false
@@ -219,23 +286,29 @@ export function Sorter({ press, theme, folders, close, create, commit, covered }
     if (!layout) return
     function resize() {
       // The keyboard can finish closing after the create dialog unmounts.
-      if (innerWidth === viewport.current.w && innerHeight === viewport.current.h) {
-        setLayout(ring(start, root.current!.getBoundingClientRect(), folders))
-        return
-      }
+      if (innerWidth === viewport.current.w && innerHeight === viewport.current.h) return
       interrupt()
     }
-    const track = tracker(start, layout.targets)
+    const bounds = root.current!.getBoundingClientRect()
+    const origin = { x: start.x - bounds.left, y: start.y - bounds.top }
+    const track = tracker(origin, layout.targets)
+    const menu =
+      active.current && snapshot.length > 6
+        ? dock(root.current!, origin, layout.targets, rows, reduced, highlight)
+        : undefined
     const spokes = root.current!.querySelectorAll<HTMLElement>('.spoke')
     function move(e: PointerEvent) {
       if (!active.current || e.pointerId !== id) return
-      const p = point(e),
-        { moved, selected } = track(p)
+      const p = { x: e.clientX - bounds.left, y: e.clientY - bounds.top }
+      const result = track(p)
+      const { moved } = result
+      const selected = menu && moved ? menu.move(p, result.selected) : result.selected
       highlight(selected)
       if (moved && !reduced && pic.current) {
-        spokes.forEach((spoke, i) => {
-          spoke.style.transform = dropTransform(start, p, layout!.targets[i])
-        })
+        if (!menu)
+          spokes.forEach((spoke, i) => {
+            spoke.style.transform = dropTransform(origin, p, layout!.targets[i])
+          })
         pic.current.getAnimations().forEach((a) => a.cancel())
         const k = Math.min(1, 28 / (distance(p, layout!) || 1))
         pic.current.style.transform = `translate(${(p.x - layout!.x) * k}px,${(p.y - layout!.y) * k}px)`
@@ -246,6 +319,7 @@ export function Sorter({ press, theme, folders, close, create, commit, covered }
       const result = move(e)
       if (!result) return
       active.current = false
+      menu?.stop()
       if (!result.moved) {
         show('tap')
         return
@@ -255,7 +329,10 @@ export function Sorter({ press, theme, folders, close, create, commit, covered }
         return
       }
       const index = layout!.targets.indexOf(result.selected)
-      choose(result.selected, root.current!.querySelectorAll<HTMLElement>('.drop')[index])
+      choose(
+        result.selected,
+        index < 0 ? menu!.goal() : root.current!.querySelectorAll<HTMLElement>('.drop')[index],
+      )
     }
     function lost(e: PointerEvent) {
       if (active.current && e.pointerId === id) cancel(true)
@@ -284,6 +361,7 @@ export function Sorter({ press, theme, folders, close, create, commit, covered }
     window.addEventListener('picgrab-back', back)
     window.addEventListener('keydown', back)
     return () => {
+      menu?.stop()
       window.removeEventListener('pointerdown', multiple, true)
       window.removeEventListener('pointermove', move, true)
       window.removeEventListener('pointerup', up, true)
@@ -296,24 +374,17 @@ export function Sorter({ press, theme, folders, close, create, commit, covered }
       window.removeEventListener('keydown', back)
     }
   }, [layout, covered, list, reduced])
-  const selection = mode === 'drag' && !writing ? hover : undefined
+  const selection = mode === 'drag' ? hover : undefined
   const prompt = slow
     ? hover?.folder
       ? '正在归档…'
-      : '正在隐藏…'
+      : '正在处理…'
     : hover
-      ? hover.more
-        ? '松手查看更多'
-        : hover.folder
-          ? ''
-          : '仅从' + short(theme.relativePath) + '隐藏，原图保留'
+      ? ''
       : mode === 'drag'
         ? '拖到去处，松手确认'
         : '点选去处，点空白取消'
-  const rows: Target[] = folders
-    .slice(mode === 'more' ? 6 : 0)
-    .map((folder) => ({ folder, x: 0, y: 0, angle: 0 }))
-  if (mode === 'list' && layout) rows.push(layout.targets.at(-1)!)
+  if (list && layout) rows.push(layout.targets.at(-1)!)
   return createPortal(
     <div className="veil sort" inert={covered} onContextMenu={(e) => e.preventDefault()}>
       <div
@@ -328,13 +399,16 @@ export function Sorter({ press, theme, folders, close, create, commit, covered }
             <div className="selection-light" data-active={!!selection} aria-live="polite" aria-atomic="true">
               <div
                 className="glow"
-                style={{ transform: selection && !reduced ? `translateX(${(selection.x - layout.x) * 0.8}px)` : undefined }}
+                style={{
+                  transform:
+                    selection && !reduced ? `translateX(${(selection.x - layout.x) * 0.8}px)` : undefined,
+                }}
               />
               {selection && (
                 <div className="destination">
-                  <span>{theme.relativePath}</span>
+                  <span>{path}</span>
                   <strong>
-                    {selection.folder?.name ?? (selection.more ? '查看更多文件夹' : '从此主题隐藏 · 原图保留')}
+                    {selection.folder?.name ?? (bottom === '不属于' ? '退回上一级' : bottom + ' · 原图保留')}
                   </strong>
                 </div>
               )}
@@ -347,6 +421,26 @@ export function Sorter({ press, theme, folders, close, create, commit, covered }
                 </button>
               )}
             </header>
+            {snapshot.length > 6 && mode === 'drag' && (
+              <>
+                <div className="dock-shade" />
+                <svg className="dock-lines">
+                  {rows.map((t) => (
+                    <path key={t.folder!.id} />
+                  ))}
+                </svg>
+                {rows.map((t) => (
+                  <div
+                    key={t.folder!.id}
+                    style={{ width: dockWidth }}
+                    className={'dock-item' + (hover?.angle === 0 && hover.folder === t.folder ? ' hit' : '')}
+                  >
+                    <FolderIcon />
+                    <span>{t.folder!.name}</span>
+                  </div>
+                ))}
+              </>
+            )}
             <img ref={pic} className="mini" style={pos(layout)} src={src(photo)} alt="" />
             {layout.targets.map((t) => {
               const on = hover === t
@@ -372,19 +466,7 @@ export function Sorter({ press, theme, folders, close, create, commit, covered }
                       }}
                     >
                       <b>{on ? '✓' : t.more ? '•••' : t.folder ? <FolderIcon /> : '−'}</b>
-                      <span>
-                        {t.folder ? (
-                          label(t)
-                        ) : t.more ? (
-                          '更多'
-                        ) : (
-                          <>
-                            不属于
-                            <br />
-                            此主题
-                          </>
-                        )}
-                      </span>
+                      <span>{t.more ? '更多' : label(t)}</span>
                     </button>
                   </div>
                 </div>
@@ -401,7 +483,7 @@ export function Sorter({ press, theme, folders, close, create, commit, covered }
           <div className="sheet">
             <header>
               <img className="mini" ref={pic} src={src(photo)} alt="" />
-              <strong>{slow ? prompt : theme.relativePath}</strong>
+              <strong>{slow ? prompt : path}</strong>
               <button onClick={() => !writing && show('tap')}>返回</button>
             </header>
             <section>

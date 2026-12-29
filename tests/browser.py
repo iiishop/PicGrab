@@ -35,26 +35,21 @@ def check_style(browser):
     expect(action).to_have_css("transition-duration", "0s")
     expect(action).to_have_css("transform", "none")
     action.click()
-    expect(page.locator(".selector")).to_be_visible()
+    expect(page.locator(".directory-path")).to_be_visible()
     expect(page.locator(".panel header").first).to_have_css("height", "48px")
     expect(page.locator("main")).to_have_css("max-width", "1080px")
-    page.locator(".selector").click()
-    expect(page.get_by_role("button", name="取消")).to_be_focused()
+    page.locator(".directory-strip button").first.click()
+    expect(page.locator(".editor input")).to_be_focused()
     page.keyboard.press("Escape")
-    expect(page.locator(".sheet")).to_have_count(0)
-    expect(page.locator(".selector")).to_be_focused()
+    expect(page.locator(".editor")).to_have_count(0)
+    expect(page.locator(".directory-strip button").first).to_be_focused()
     page.close()
 
 
 def exercise(page):
     page.goto("http://127.0.0.1:5231")
     page.locator(".primary").click()
-    page.locator(".selector").click()
-    page.locator(".sheet .add").click()
-    page.locator(".editor input").fill("Spring")
-    page.locator(".editor .primary").click()
-    expect(page.locator(".sheet")).to_have_count(0)
-    expect(page.locator(".selector")).to_contain_text("Spring")
+    expect(page.locator(".directory-path")).to_have_text("根目录")
     page.evaluate("""async () => {
         const {picGrabStore:store} = await import('/src/native/picgrabPlugin.ts')
         const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="500" height="600"><rect width="500" height="600" fill="teal"/></svg>'
@@ -65,7 +60,7 @@ def exercise(page):
         for(let i=1; i<=12; i++) save(i)
         save(12)
         window.calls = 0
-        store.excludePhoto = async () => {
+        store.deferPhoto = async () => {
             calls++
             await new Promise(resolve => window.finish = resolve)
             throw Error('模拟失败')
@@ -108,7 +103,7 @@ def exercise(page):
     expect(page.locator(".drop.hit")).to_be_visible()
     assert page.evaluate("calls") == 0
     touch("touchEnd")
-    expect(page.locator(".safe")).to_contain_text("正在隐藏")
+    expect(page.locator(".safe")).to_contain_text("正在处理")
     assert page.evaluate("calls") == 1
     page.evaluate("finish()")
     expect(page.locator(".sort")).to_have_count(0)
@@ -120,7 +115,7 @@ def exercise(page):
     touch("touchEnd")
     expect(page.locator(".safe")).to_contain_text("点选去处")
     page.locator(".drop").click()
-    expect(page.locator(".safe")).to_contain_text("正在隐藏")
+    expect(page.locator(".safe")).to_contain_text("正在处理")
     page.locator(".drop").click()
     page.evaluate("finish()")
     expect(page.locator(".sort")).to_have_count(0)
@@ -130,13 +125,13 @@ def exercise(page):
     expect(page.locator("aside")).to_have_count(0)
     page.evaluate("""async () => {
         const {picGrabStore:store} = await import('/src/native/picgrabPlugin.ts')
-        await store.createSubfolder({themeId:1, name:'Sky'})
+        await store.createDirectory({parentId:null, name:'Sky'})
     }""")
     page.get_by_role("alert").click()
     page.emulate_media(reduced_motion="no-preference")
     touch("touchStart", 154, 400)
     expect(page.locator(".spoke")).to_have_count(2)
-    touch("touchMove", 154, 344)
+    touch("touchMove", 92, 321)
     expect(page.locator(".drop.hit")).to_have_attribute("aria-label", "Sky")
     top, bottom = page.locator(".spoke").evaluate_all("""nodes => nodes.map(node => {
         const m = new DOMMatrix(getComputedStyle(node).transform)
@@ -144,14 +139,14 @@ def exercise(page):
     })""")
     assert top[0] < bottom[0] < 0 and top[1] > bottom[1] == 1
     expect(curtain).to_have_css("opacity", "1")
-    expect(curtain).to_contain_text("Spring")
+    expect(curtain).to_contain_text("根目录")
     expect(curtain).to_contain_text("Sky")
     expect(page.locator(".safe > header")).not_to_contain_text("松手归档到")
     expect(curtain).to_have_css("pointer-events", "none")
     touch("touchMove", 154, 475)
     expect(curtain).to_contain_text("原图保留")
     expect(curtain).not_to_contain_text("Sky")
-    touch("touchMove", 154, 344)
+    touch("touchMove", 92, 321)
     expect(curtain).to_contain_text("Sky")
     touch("touchMove", 154, 400)
     expect(page.locator(".drop.hit")).to_have_count(0)
@@ -165,16 +160,12 @@ def exercise(page):
     expect(page.locator(".viewer")).to_have_css("background-color", "rgb(0, 0, 0)")
     page.keyboard.press("Escape")
     expect(page.locator(".viewer")).to_have_count(0)
-    page.get_by_role("button", name="文件夹", exact=True).click()
-    expect(page.locator(".folder")).to_have_css("border-radius", "24px")
-    expect(page.locator("nav [aria-pressed=true]")).to_have_css(
-        "color", "rgb(29, 29, 31)"
-    )
-    page.locator(".folder").click()
-    expect(page.locator(".row")).to_contain_text("Sky")
+    expect(page.locator(".directory-strip")).to_contain_text("Sky")
+    expect(page.locator("nav button")).to_have_count(2)
     transfer = page.get_by_role("button", name="传输", exact=True)
     transfer.click()
     expect(transfer).to_have_attribute("aria-pressed", "true")
+    expect(page.locator("nav [aria-pressed=true]")).to_have_css("color", "rgb(29, 29, 31)")
     expect(page.get_by_text("暂无传输任务")).to_be_visible()
     page.get_by_role("button", name="设置电脑", exact=True).click()
     field = page.get_by_label("电脑的 Tailscale IPv4 地址")
@@ -188,8 +179,8 @@ def exercise(page):
     field.fill("100.101.102.104")
     page.evaluate("window.dispatchEvent(new Event('picgrab-back', {cancelable:true}))")
     expect(page.get_by_text("100.101.102.103")).to_be_visible()
-    page.get_by_role("button", name="文件夹", exact=True).click()
-    expect(page.locator(".row")).to_contain_text("Sky")
+    page.locator("nav").get_by_role("button", name="分拣", exact=True).click()
+    expect(page.locator(".directory-strip")).to_contain_text("Sky")
     transfer.click()
     page.get_by_text("修改电脑设置").click()
     page.get_by_text("移除地址").click()
@@ -197,7 +188,7 @@ def exercise(page):
     page.get_by_text("打开 Tailscale", exact=False).click()
     expect(page.get_by_role("alert")).to_contain_text("Android")
     page.keyboard.press("Escape")
-    expect(page.locator(".selector")).to_be_visible()
+    expect(page.locator(".directory-path")).to_be_visible()
     page.get_by_role("button", name="设置").click()
     page.get_by_role("button", name="运行扫描诊断").click()
     expect(page.locator(".diag-report")).to_contain_text("MediaStore 可见：13 张")
@@ -208,25 +199,33 @@ def exercise(page):
     # Hold the ledger response to separate release feedback from confirmed arrival.
     page.evaluate("""async () => {
         const {picGrabStore:store} = await import('/src/native/picgrabPlugin.ts')
-        const archive = store.archivePhoto
-        store.archivePhoto = async options => {
+        const archive = store.sortPhoto
+        store.sortPhoto = async options => {
             await new Promise(resolve => window.ack = resolve)
             return archive(options)
         }
     }""")
     touch("touchStart", 154, 400)
     expect(page.locator(".spoke")).to_have_count(2)
-    touch("touchMove", 154, 344)
+    touch("touchMove", 92, 321)
     expect(curtain).to_contain_text("Sky")
     touch("touchEnd")
-    expect(page.locator(".gather")).to_have_count(1)
     expect(page.locator(".safe")).to_contain_text("正在归档")
     expect(page.locator(".trail, .arrival")).to_have_count(0)
+    expect(page.locator(".gather")).to_have_count(0)
     page.evaluate("ack()")
+    expect(page.locator(".gather")).to_have_count(1)
     expect(page.locator(".trail").first).to_have_css("pointer-events", "none")
     expect(page.locator(".arrival")).to_have_count(1)
     expect(page.locator("figure")).to_have_count(12)
     expect(page.locator(".sort-light, .departing")).to_have_count(0)
+
+
+def sort_to(page, name):
+    page.locator(".photo").first.click()
+    page.locator(".viewer").get_by_text("分拣").click()
+    page.locator(".safe .row").filter(has_text=name).click()
+    expect(page.locator(".sort")).to_have_count(0)
 
 
 def exercise_directories(page):
@@ -240,18 +239,16 @@ def exercise_directories(page):
         window.fixture = store
     }""")
     page.locator(".primary").click()
-    page.locator(".selector").click()
+    for name in ("收藏", "角色"):
+        page.locator(".directory-strip button").filter(has_text=name).click()
     for branch in ("甲", "乙"):
-        expect(page.get_by_text(f"收藏/角色/{branch}/立绘", exact=True)).to_have_count(1)
-    page.locator(".sheet").get_by_text("取消").click()
-    expect(page.locator(".sheet")).to_have_count(0)
-    page.get_by_role("button", name="文件夹", exact=True).click()
-    page.locator(".folder").click()
-    page.locator(".row").filter(has_text="角色").click()
-    page.locator(".row").filter(has_text="甲").click()
-    expect(page.locator(".directory-path")).to_have_text("收藏/角色/甲")
-    page.get_by_text("设为当前主题并分拣").click()
-    expect(page.locator(".selector")).to_contain_text("收藏/角色/甲")
+        page.locator(".directory-strip button").filter(has_text=branch).click()
+        expect(page.locator(".directory-path")).to_have_text(f"收藏/角色/{branch}")
+        expect(page.locator(".directory-strip").get_by_text("立绘")).to_have_count(1)
+        page.keyboard.press("Escape")
+    for _ in range(2):
+        page.keyboard.press("Escape")
+    expect(page.locator(".directory-path")).to_have_text("根目录")
     page.evaluate("""() => {
         const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="500" height="600"/>'
         for (const mediaId of [71,72]) fixture.simulateSave({
@@ -260,31 +257,45 @@ def exercise_directories(page):
         })
     }""")
     expect(page.locator(".photo")).to_have_count(2)
+    sort_to(page, "暂不分拣")
+    expect(page.locator(".photo")).to_have_count(1)
+    page.locator(".directory-strip").get_by_text("暂不分拣").click()
+    expect(page.locator(".photo")).to_have_count(1)
+    sort_to(page, "恢复分拣")
+    expect(page.locator(".photo")).to_have_count(0)
+    page.keyboard.press("Escape")
+    expect(page.locator(".photo")).to_have_count(2)
     page.context.set_offline(True)
-    for remaining in [1, 0]:
-        page.locator(".photo").first.click()
-        page.locator(".viewer").get_by_text("分拣").click()
-        page.locator(".safe .row").filter(has_text="立绘").click()
-        expect(page.locator(".panel").first.locator(".photo")).to_have_count(remaining)
-        expect(page.locator("aside")).to_contain_text("收藏/角色/甲 / 立绘")
-    page.locator("aside").get_by_text("撤销").click()
-    expect(page.locator(".panel").first.locator(".photo")).to_have_count(1)
-    page.get_by_role("button", name="文件夹", exact=True).click()
-    page.locator(".row").filter(has_text="立绘").click()
+    for name in ("收藏", "角色", "甲", "立绘"):
+        for remaining in [1, 0]:
+            sort_to(page, name)
+            expect(page.locator(".photo")).to_have_count(remaining)
+            expect(page.locator("aside")).to_contain_text("已归档到")
+        if name == "立绘":
+            page.locator("aside").get_by_text("撤销").click()
+            expect(page.locator(".photo")).to_have_count(1)
+        page.locator(".directory-strip button").filter(has_text=name).click()
     expect(page.locator(".directory-path")).to_have_text("收藏/角色/甲/立绘")
     expect(page.locator(".photo:visible")).to_have_count(1)
     page.locator(".photo:visible").click()
     expect(page.locator(".viewer")).to_be_visible()
     page.keyboard.press("Escape")
     expect(page.locator(".viewer")).to_have_count(0)
-    page.get_by_text("＋ 新建文件夹").click()
+    page.get_by_text("＋ 新建").click()
     expect(page.locator(".editor")).to_contain_text("收藏/角色/甲/立绘/")
     page.locator(".editor input").fill("第五层")
     page.locator(".editor .primary").click()
-    page.locator(".row").filter(has_text="第五层").click()
+    page.locator(".directory-strip button").filter(has_text="第五层").click()
     expect(page.locator(".directory-path")).to_have_text("收藏/角色/甲/立绘/第五层")
     page.keyboard.press("Escape")
     expect(page.locator(".directory-path")).to_have_text("收藏/角色/甲/立绘")
+    sort_to(page, "第五层")
+    page.locator(".directory-strip button").filter(has_text="第五层").click()
+    sort_to(page, "不属于")
+    expect(page.locator(".directory-path")).to_have_text("收藏/角色/甲/立绘/第五层")
+    expect(page.locator(".photo")).to_have_count(0)
+    page.locator("aside").get_by_text("撤销").click()
+    expect(page.locator(".photo")).to_have_count(1)
     page.close()
 
 
@@ -307,7 +318,7 @@ def exercise_transfer_integration(page):
     page.get_by_role("button", name="导入电脑目录", exact=True).click()
     expect(page.locator(".transfer-status")).to_contain_text("未新增重复目录")
 
-    # Offline sort 2 images into 甲/立绘, undo 1 -> strictly 1 waiting job.
+    # Each offline move replaces the previous destination for that photo.
     page.evaluate("""async () => {
         const {computer} = await import('/src/native/computer.ts')
         const {picGrabStore:store} = await import('/src/native/picgrabPlugin.ts')
@@ -319,24 +330,20 @@ def exercise_transfer_integration(page):
             uri:'data:image/svg+xml,'+encodeURIComponent(svg), displayName:'sync_'+mediaId+'.png'
         })
     }""")
-    page.get_by_role("button", name="分拣", exact=True).click()
-    page.locator(".selector").click()
-    page.locator(".sheet").get_by_text("收藏/角色/甲", exact=True).click()
-    expect(page.locator(".selector")).to_contain_text("收藏/角色/甲")
+    page.locator("nav").get_by_role("button", name="分拣", exact=True).click()
     for remaining in [2, 1]:
-        page.locator(".photo").first.click()
-        page.locator(".viewer").get_by_text("分拣").click()
-        page.locator(".safe .row").filter(has_text="立绘").click()
-        expect(page.locator(".panel").first.locator(".photo")).to_have_count(remaining)
+        sort_to(page, "收藏")
+        expect(page.locator(".photo")).to_have_count(remaining)
     page.locator("aside").get_by_text("撤销").click()
-    expect(page.locator(".panel").first.locator(".photo")).to_have_count(2)
-
+    expect(page.locator(".photo")).to_have_count(2)
+    for name in ("收藏", "角色", "甲"):
+        page.locator(".directory-strip button").filter(has_text=name).click()
+        sort_to(page, {"收藏":"角色", "角色":"甲", "甲":"立绘"}[name])
     page.get_by_role("button", name="传输", exact=True).click()
     expect(page.locator(".transfer-job-path")).to_have_text("收藏 / 角色 / 甲 / 立绘")
     expect(page.locator(".transfer-progress")).to_contain_text("0 / 1 张")
     page.get_by_role("button", name="立即补传", exact=True).click()
     expect(page.locator(".transfer-badge")).to_have_text("等待连接")
-
     # Reconnect and flush -> confirmed 1 / 1.
     page.evaluate("comp.__mock.offline = false")
     page.get_by_role("button", name="立即补传", exact=True).click()
@@ -345,11 +352,15 @@ def exercise_transfer_integration(page):
 
     # Access denied failure -> never reports completion, retry recovers.
     page.evaluate("comp.__mock.denyWrite = true")
-    page.get_by_role("button", name="分拣", exact=True).click()
-    page.locator(".photo").first.click()
-    page.locator(".viewer").get_by_text("分拣").click()
-    page.locator(".safe .row").filter(has_text="立绘").click()
+    page.locator("nav").get_by_role("button", name="分拣", exact=True).click()
+    page.locator(".directory-strip button").filter(has_text="立绘").click()
+    sort_to(page, "不属于")
+    for _ in range(4):
+        page.keyboard.press("Escape")
+    sort_to(page, "收藏")
     page.get_by_role("button", name="传输", exact=True).click()
+    expect(page.locator(".transfer-job-path").filter(has_text="电脑已传")).to_contain_text("收藏/角色/甲/立绘/")
+    expect(page.get_by_text("手机 · 收藏 / 角色 / 甲（电脑文件保留原位）")).to_be_visible()
     page.get_by_role("button", name="立即补传", exact=True).click()
     expect(page.locator(".transfer-job-error")).to_contain_text("拒绝访问")
     expect(page.locator(".transfer-progress")).not_to_contain_text("传输完成")
@@ -363,11 +374,6 @@ def exercise_transfer_integration(page):
 def exercise_visibility(page):
     page.goto("http://127.0.0.1:5231")
     page.locator(".primary").click()
-    page.locator(".selector").click()
-    page.locator(".sheet .add").click()
-    page.locator(".editor input").fill("Spring")
-    page.locator(".editor .primary").click()
-    expect(page.locator(".sheet")).to_have_count(0)
     page.evaluate("""async () => {
         const {picGrabStore:store} = await import('/src/native/picgrabPlugin.ts')
         window.store = store
@@ -384,9 +390,9 @@ def exercise_visibility(page):
     expect(page.locator(".viewer")).to_be_visible()
     # A stale save query must not resurrect either the preview or an incoming badge.
     page.evaluate("""() => {
-        const list = store.listInboxPhotos
-        store.listInboxPhotos = async options => {
-            store.listInboxPhotos = list
+        const list = store.listDirectoryPhotos
+        store.listDirectoryPhotos = async options => {
+            store.listDirectoryPhotos = list
             const old = await list(options)
             await new Promise(resolve => window.releaseOld = resolve)
             return old
@@ -424,7 +430,7 @@ def exercise_visibility(page):
     page.locator(".editor input").fill("Sky")
     page.locator(".editor .primary").click()
     page.locator(".sort .row").filter(has_text="Sky").click()
-    expect(page.locator("aside")).to_contain_text("已归档到Spring / Sky")
+    expect(page.locator("aside")).to_contain_text("已归档到 Sky")
     expect(count).to_have_text("10 张")
     page.close()
 

@@ -116,11 +116,16 @@ function createMockComputer(): Computer & { __mock: MockControl } {
     remotePaths: ['收藏/角色/甲/立绘', '收藏/角色/乙/立绘'],
     enqueue(mediaId, relativeDir, fileName) {
       const existing = jobs.get(mediaId)
-      if (existing && existing.state === 'saved' && existing.relativeDir === relativeDir) return
+      if (existing?.state === 'saved' || existing?.state === 'sending') {
+        existing.phoneRelativeDir = relativeDir
+        emit()
+        return
+      }
       jobs.set(mediaId, {
         jobId: 'mock-' + mediaId + '-' + Date.now(),
         mediaId,
         relativeDir,
+        phoneRelativeDir: relativeDir,
         fileName,
         state: 'waiting',
         attempts: 0,
@@ -133,7 +138,10 @@ function createMockComputer(): Computer & { __mock: MockControl } {
     },
     cancel(mediaId) {
       const existing = jobs.get(mediaId)
-      if (existing && existing.state === 'waiting') {
+      if (existing?.state === 'saved' || existing?.state === 'sending') {
+        existing.phoneRelativeDir = ''
+        emit()
+      } else if (existing) {
         jobs.delete(mediaId)
         emit()
       }

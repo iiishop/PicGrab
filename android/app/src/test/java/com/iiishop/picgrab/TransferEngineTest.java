@@ -59,7 +59,7 @@ public class TransferEngineTest {
                     rs.getInt("attempts"),
                     rs.getString("remote_path"),
                     rs.getString("last_error"),
-                    rs.getString("last_error_code"));
+                    rs.getString("last_error_code"), rs.getString("phone_relative_dir"));
         }
 
         @Override public TransferEngine.Job findByMediaId(long mediaId) {
@@ -77,8 +77,8 @@ public class TransferEngineTest {
             try (PreparedStatement ps = db.prepareStatement(
                     "INSERT OR REPLACE INTO transfer_jobs(" +
                     "job_id,media_id,relative_dir,file_name,stored_uri,source_uri,sha256,size_bytes," +
-                    "state,eligible_at_ms,created_at_ms,updated_at_ms,attempts,remote_path,last_error,last_error_code) " +
-                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
+                    "state,eligible_at_ms,created_at_ms,updated_at_ms,attempts,remote_path,last_error,last_error_code,phone_relative_dir) " +
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
                 ps.setString(1, j.jobId);
                 ps.setLong(2, j.mediaId);
                 ps.setString(3, j.relativeDir);
@@ -95,6 +95,7 @@ public class TransferEngineTest {
                 ps.setString(14, j.remotePath);
                 ps.setString(15, j.lastError);
                 ps.setString(16, j.lastErrorCode);
+                ps.setString(17, j.phoneRelativeDir);
                 ps.executeUpdate();
             } catch (SQLException e) {
                 throw new RuntimeException(e);
@@ -103,12 +104,17 @@ public class TransferEngineTest {
 
         @Override public int deleteWaitingByMediaId(long mediaId) {
             try (PreparedStatement ps = db.prepareStatement(
-                    "DELETE FROM transfer_jobs WHERE media_id=? AND state='waiting'")) {
+                    "DELETE FROM transfer_jobs WHERE media_id=? AND state IN ('waiting','failed')")) {
                 ps.setLong(1, mediaId);
                 return ps.executeUpdate();
             } catch (SQLException e) {
                 throw new RuntimeException(e);
             }
+        }
+
+        @Override public void reconcileLocations() {
+            exec(TransferLedger.DROP_RETURNED);
+            exec(TransferLedger.RETARGET);
         }
 
         @Override public int recoverSending(long nowMs) {
@@ -312,6 +318,84 @@ public class TransferEngineTest {
             return sb.toString();
         } catch (Exception e) {
             throw new RuntimeException(e);
+        }
+    }
+
+    @Test public void offlineMovesRetargetOnlyPendingJobsAndNeverMoveSavedFiles() throws Exception {
+        File db = temp.newFile();
+        Path pc = temp.newFolder().toPath();
+        LocalRootTarget target = new LocalRootTarget(pc);
+        TransferTarget.ContentOpener opener = (u,s) -> new ByteArrayInputStream(new byte[]{7});
+        try (JdbcTransferStore store = new JdbcTransferStore(db)) {
+            TransferEngine engine = new TransferEngine(store, 10);
+            String jobId = engine.enqueue(1,"甲","a.png","a","src",0).jobId;
+            assertTrue(engine.flush(11,opener,(job,path,name,h,n,in) -> {
+                engine.updatePhoneLocation(1,"甲/旧","b",12);
+                assertEquals(0, engine.recoverOnBoot(12));
+                assertEquals("sending", store.findByMediaId(1).state);
+                throw new TransferTarget.TransferException(TransferTarget.FailureKind.OFFLINE, "离线");
+            },null).offline);
+            assertEquals("甲/旧",store.findByMediaId(1).relativeDir);
+            engine.updatePhoneLocation(1,"甲/新","c",14);
+            assertEquals(jobId,store.findByMediaId(1).jobId);
+            assertNull(store.findByMediaId(1).sha256);
+            assertFalse(engine.hasEligibleWaiting(23));
+            engine.enqueue(2,"乙","b.png","b","src2",0);
+            store.markFailed(store.findByMediaId(2).jobId,"失败","IO_ERROR",2);
+            engine.updatePhoneLocation(2,null,null,15);
+            assertNull(store.findByMediaId(2));
+        }
+        try (JdbcTransferStore store = new JdbcTransferStore(db)) {
+            TransferEngine engine = new TransferEngine(store, 10);
+            assertEquals(1,engine.flush(24,opener,target,null).saved);
+            engine.updatePhoneLocation(1,"乙","d",25);
+            assertEquals(0,engine.flush(50,opener,target,null).attempted);
+            assertEquals("甲/新/a.png",store.findByMediaId(1).remotePath);
+            assertEquals("乙",store.findByMediaId(1).phoneRelativeDir);
+            assertArrayEquals(new byte[]{7},Files.readAllBytes(pc.resolve("甲/新/a.png")));
+            assertFalse(Files.exists(pc.resolve("甲/旧")));
+            assertFalse(Files.exists(pc.resolve("乙")));
+        }
+    }
+
+    @Test public void staleBatchAndInterruptedSendingCannotUploadOldLocation() throws Exception {
+        try (JdbcTransferStore store = new JdbcTransferStore(temp.newFile())) {
+            TransferEngine engine = new TransferEngine(store, 0);
+            engine.enqueue(1,"甲","a.png","a","src1",0);
+            String job = engine.enqueue(2,"乙","b.png","b","src2",1).jobId;
+            assertEquals(1,engine.flush(2,(u,s) -> new ByteArrayInputStream(new byte[]{1}),
+                    (key,path,name,h,n,in) -> {
+                        assertEquals("甲",path);
+                        engine.updatePhoneLocation(2,"乙/末","c",2);
+                        return new TransferTarget.WriteReceipt(true,path+"/"+name,false,n);
+                    }, null).attempted);
+            store.markSending(job,3);
+            engine.updatePhoneLocation(2,"乙/末/头像","d",4);
+            assertEquals(1,engine.recoverOnBoot(5));
+            assertEquals("乙/末/头像",store.findByMediaId(2).relativeDir);
+            store.markSending(job,6);
+            engine.updatePhoneLocation(2,null,null,7);
+            engine.recoverOnBoot(8);
+            assertNull(store.findByMediaId(2));
+        }
+    }
+
+    @Test public void movingDuringWriteKeepsReceiptAndLatestPhonePath() throws Exception {
+        try (JdbcTransferStore store = new JdbcTransferStore(temp.newFile())) {
+            TransferEngine engine = new TransferEngine(store, 0);
+            engine.enqueue(1,"甲","a.png","a","src",0);
+            engine.flush(1,(u,s) -> new ByteArrayInputStream(new byte[]{1}), (id,path,name,h,n,in) -> {
+                engine.updatePhoneLocation(1,"甲/头像","b",2);
+                return new TransferTarget.WriteReceipt(true,path+"/"+name,false,n);
+            },null);
+            engine.enqueue(1,"乙","a.png","c","src",3);
+            TransferEngine.Job job = store.findByMediaId(1);
+            assertEquals("saved",job.state);
+            assertEquals("甲/a.png",job.remotePath);
+            assertEquals("乙",job.phoneRelativeDir);
+            engine.updatePhoneLocation(1,null,null,4);
+            assertEquals("",store.findByMediaId(1).phoneRelativeDir);
+            assertFalse(engine.hasEligibleWaiting(10));
         }
     }
 
