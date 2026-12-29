@@ -24,6 +24,7 @@ type Receipt = {
   key: string
   kind: 'move' | 'defer' | 'restore' | 'copy' | 'delete'
   photo: PicGrabPhoto
+  viaDirectoryId?: number
   move?: Move
   createdEntryId?: number
   deleteReceipt?: DeleteReceipt
@@ -75,7 +76,9 @@ export default function App() {
           if (!move || (move.fromDirectoryId == null && move.toDirectoryId == null)) return true
           const child = move.countedSort ? move.toDirectoryId : move.fromDirectoryId
           const parent = move.countedSort ? move.fromDirectoryId : move.toDirectoryId
-          return directories.some((d) => d.id === child && d.parentId === parent)
+          const via = item.viaDirectoryId
+          return directories.some((d) => d.id === child && d.parentId === (via ?? parent)) &&
+            (via == null || directories.some((d) => d.id === via && d.parentId === parent))
         }),
       )
       tell('已移至 ' + result.path + (result.backup ? ' · 原目录已存入 ' + result.backup : ''))
@@ -222,7 +225,8 @@ export default function App() {
           }
         } else {
           let move: Move | undefined
-          if (folder) move = await store.sortPhoto({ entryId, targetDirectoryId: folder.id })
+          const viaDirectoryId = folder?.parentId === directoryId ? undefined : folder?.parentId ?? undefined
+          if (folder) move = await store.sortPhoto({ entryId, targetDirectoryId: folder.id, viaDirectoryId })
           else if (current) move = await store.returnPhotoToParent({ entryId })
           else if (deferred) await store.restoreDeferredPhoto({ entryId })
           else await store.deferPhoto({ entryId })
@@ -242,6 +246,7 @@ export default function App() {
             kind: move ? 'move' : deferred ? 'restore' : 'defer',
             photo,
             move,
+            viaDirectoryId,
             message,
             end: Date.now() + (reduced ? 3100 : 3500),
           }
@@ -271,6 +276,7 @@ export default function App() {
           const { move } = item
           await store.undoMove({
             entryId,
+            viaDirectoryId: item.viaDirectoryId,
             expectedDirectoryId: move.toDirectoryId,
             restoreDirectoryId: move.fromDirectoryId,
             restoreDeferred: move.wasDeferred,
@@ -512,6 +518,7 @@ export default function App() {
           path={path}
           bottom={current ? '不属于' : deferred ? '恢复分拣' : '暂不分拣'}
           folders={folders}
+          directories={state?.directories ?? []}
           covered={!!creation}
           create={() => create({ parent: current, siblings: folders })}
           close={() => sort(undefined)}

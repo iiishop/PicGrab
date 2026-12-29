@@ -251,11 +251,20 @@ final class Archives {
         return nullable(store.directory(directory), "parentId");
     }
 
+    private boolean validSort(String from, String to, String via) {
+        return Objects.equals(parent(to), via == null ? from : via)
+                && (via == null || Objects.equals(parent(via), from));
+    }
+
     JSObject sort(String id, String directory) throws IOException {
+        return sort(id, directory, null);
+    }
+
+    JSObject sort(String id, String directory, String via) throws IOException {
         recover();
         JSObject photo = photo(id);
-        if (!Objects.equals(parent(directory), nullable(photo, "assignedDirectoryId")))
-            throw new IllegalArgumentException("请选择当前层的子目录");
+        if (!validSort(nullable(photo, "assignedDirectoryId"), directory, via))
+            throw new IllegalArgumentException("目录关系已变化，请重新选择");
         return move(photo, directory, true, false, null);
     }
 
@@ -266,6 +275,10 @@ final class Archives {
     }
 
     void undoMove(String id, String expected, String restore, boolean deferred, String decrement) throws IOException {
+        undoMove(id, expected, restore, deferred, decrement, null);
+    }
+
+    void undoMove(String id, String expected, String restore, boolean deferred, String decrement, String via) throws IOException {
         recover();
         JSObject photo = photo(id);
         if (!Objects.equals(expected, nullable(photo, "assignedDirectoryId")) || deferred && restore != null)
@@ -274,8 +287,8 @@ final class Archives {
             defer(id, deferred);
             return;
         }
-        boolean undoSort = expected != null && Objects.equals(parent(expected), restore);
-        if (!undoSort && (restore == null || !Objects.equals(parent(restore), expected))
+        boolean undoSort = expected != null && validSort(restore, expected, via);
+        if (!undoSort && (via != null || restore == null || !Objects.equals(parent(restore), expected))
                 || decrement != null && (!undoSort || !decrement.equals(expected)))
             throw new IllegalArgumentException("撤销目录无效");
         move(photo, restore, false, deferred, decrement);

@@ -277,7 +277,8 @@ public class ShaftWatcherPlugin extends Plugin {
     @PluginMethod public void sortPhoto(PluginCall call) {
         run(call, () -> {
             if (!hasAccess()) throw new SecurityException();
-            return archives.sort(entryId(call), id(call, "targetDirectoryId"));
+            return archives.sort(entryId(call), id(call, "targetDirectoryId"),
+                    call.getData().isNull("viaDirectoryId") ? null : id(call, "viaDirectoryId"));
         });
     }
 
@@ -308,7 +309,8 @@ public class ShaftWatcherPlugin extends Plugin {
             if (!hasAccess()) throw new SecurityException();
             archives.undoMove(entryId(call), directoryId(call, "expectedDirectoryId"),
                     directoryId(call, "restoreDirectoryId"), call.getBoolean("restoreDeferred", false),
-                    call.getData().isNull("decrementDirectoryId") ? null : id(call, "decrementDirectoryId"));
+                    call.getData().isNull("decrementDirectoryId") ? null : id(call, "decrementDirectoryId"),
+                    call.getData().isNull("viaDirectoryId") ? null : id(call, "viaDirectoryId"));
             return null;
         });
     }

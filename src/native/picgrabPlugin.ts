@@ -62,7 +62,7 @@ export interface PicGrabStore {
   listDirectories(): Promise<{ directories: Directory[] }>
   createDirectory(options: { parentId: number | null; name: string }): Promise<Directory>
   listDirectoryPhotos(options: { directoryId: number | null; includeDeferred?: boolean }): Promise<Photos>
-  sortPhoto(options: EntryId & { targetDirectoryId: number }): Promise<Move>
+  sortPhoto(options: EntryId & { targetDirectoryId: number; viaDirectoryId?: number }): Promise<Move>
   returnPhotoToParent(options: EntryId): Promise<Move>
   deferPhoto(options: EntryId): Promise<void>
   restoreDeferredPhoto(options: EntryId): Promise<void>
@@ -70,6 +70,7 @@ export interface PicGrabStore {
     expectedDirectoryId: number | null
     restoreDirectoryId: number | null
     restoreDeferred?: boolean
+    viaDirectoryId?: number
     decrementDirectoryId?: number
   }): Promise<void>
   duplicatePhotoToRoot(options: EntryId): Promise<DuplicateReceipt>
@@ -217,6 +218,10 @@ export function createMockPicGrabStore(sources: SourcePhoto[] = []) {
 
   function resolveId(opts: { entryId?: number; mediaId?: number }) {
     return opts.entryId ?? opts.mediaId!
+  }
+
+  function validSort(from: number | null, to: number, via?: number) {
+    return find(to).parentId === (via ?? from) && (via == null || find(via).parentId === from)
   }
 
   function move(row: MockRow, toDirectoryId: number | null, countedSort: boolean): Move {
@@ -367,7 +372,7 @@ export function createMockPicGrabStore(sources: SourcePhoto[] = []) {
     },
     async sortPhoto(options) {
       const row = photo(resolveId(options))
-      if (find(options.targetDirectoryId).parentId !== row.assignedDirectoryId) throw new Error('目录不匹配')
+      if (!validSort(row.assignedDirectoryId, options.targetDirectoryId, options.viaDirectoryId)) throw new Error('目录不匹配')
       return move(row, options.targetDirectoryId, true)
     },
     async returnPhotoToParent(options) {
@@ -387,6 +392,13 @@ export function createMockPicGrabStore(sources: SourcePhoto[] = []) {
       const { expectedDirectoryId, restoreDirectoryId, restoreDeferred, decrementDirectoryId } = options
       const row = photo(resolveId(options))
       if (row.assignedDirectoryId !== expectedDirectoryId) throw new Error('图片位置已变更')
+      const via = options.viaDirectoryId
+      const sort = expectedDirectoryId != null && validSort(restoreDirectoryId, expectedDirectoryId, via)
+      const back = via == null && restoreDirectoryId != null && find(restoreDirectoryId).parentId === expectedDirectoryId
+      if ((!sort && !back) || (restoreDeferred && restoreDirectoryId != null) ||
+          (decrementDirectoryId != null && (!sort || expectedDirectoryId !== decrementDirectoryId))) {
+        throw new Error('撤销目录无效')
+      }
       move(row, restoreDirectoryId, false)
       if (restoreDeferred) row.deferredAtMs = Date.now()
       if (decrementDirectoryId != null) {

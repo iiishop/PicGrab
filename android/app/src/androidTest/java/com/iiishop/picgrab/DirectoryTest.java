@@ -113,6 +113,74 @@ public class DirectoryTest {
         }
     }
 
+    @Test public void directChildDropUndoRetargetAndReopenOffline() throws Exception {
+        File dir = Files.createTempDirectory(app.getCacheDir().toPath(), "drop-").toFile();
+        Context isolated = new ContextWrapper(app) {
+            @Override public File getNoBackupFilesDir() { return dir; }
+        };
+        try {
+            Uri a = image("Pictures/", 0xffff0000), b = image("Pictures/", 0xff0000ff);
+            String first, second, left, right, avatar, other;
+            try (PhotoStore store = new PhotoStore(isolated); TransferHub hub = new TransferHub(isolated)) {
+                Archives archives = new Archives(isolated, store, hub);
+                first = Long.toString(store.registerDiscovered(
+                        Long.parseLong(a.getLastPathSegment()), a.toString(), "one.png", 8, 8, 1, 1));
+                second = Long.toString(store.registerDiscovered(
+                        Long.parseLong(b.getLastPathSegment()), b.toString(), "two.png", 8, 8, 1, 1));
+                left = store.createDirectory(null, "甲").getString("id");
+                right = store.createDirectory(null, "乙").getString("id");
+                avatar = store.createDirectory(left, "头像").getString("id");
+                other = store.createDirectory(right, "头像").getString("id");
+                archives.sort(first, left);
+                copy(store, first);
+                assertThrows(IllegalArgumentException.class, () -> archives.sort(second, avatar, right));
+                archives.sort(second, avatar, left);
+                Uri previous = copy(store, second);
+                assertEquals(1, store.directory(left).getInt("sortCount"));
+                assertEquals(1, store.directory(left).getInt("photoCount"));
+                assertEquals(2, hub.snapshot(10).waiting);
+                assertThrows(IllegalArgumentException.class,
+                        () -> archives.undoMove(second, avatar, null, false, avatar, right));
+                archives.undoMove(second, avatar, null, false, avatar, left);
+                assertFalse(exists(previous));
+                assertEquals(1, store.state(true).getJSONArray("photos").length());
+                assertEquals(0, store.directory(avatar).getInt("sortCount"));
+                assertEquals(1, hub.snapshot(10).waiting);
+                archives.sort(second, other, right);
+                copy(store, second);
+            }
+            try (PhotoStore store = new PhotoStore(isolated); TransferHub hub = new TransferHub(isolated)) {
+                new Archives(isolated, store, hub).recover();
+                assertEquals(1, store.directory(left).getInt("photoCount"));
+                assertEquals(0, store.directory(avatar).getInt("photoCount"));
+                assertEquals(0, store.directory(right).getInt("sortCount"));
+                assertEquals(1, store.directory(other).getInt("photoCount"));
+                assertEquals(1, store.directory(other).getInt("sortCount"));
+                assertEquals(2, hub.snapshot(10).waiting);
+                List<String> paths = new ArrayList<>();
+                try (TransferStore queue = new TransferStore(isolated)) {
+                    queue.getWritableDatabase().execSQL("UPDATE transfer_jobs SET eligible_at_ms=0");
+                    TransferTarget receiver = (job, path, name, hash, size, in) -> {
+                        int color = BitmapFactory.decodeStream(in).getPixel(0, 0);
+                        assertEquals("甲".equals(path) ? 0xffff0000 : 0xff0000ff, color);
+                        paths.add(path);
+                        return new TransferTarget.WriteReceipt(true, path + "/" + name, false, size);
+                    };
+                    assertEquals(2, hub.flush(receiver, null).saved);
+                    assertEquals(0, hub.flush(receiver, null).saved);
+                    assertEquals(2, paths.size());
+                    assertTrue(paths.contains("甲") && paths.contains("乙/头像"));
+                    assertEquals(2, hub.snapshot(10).saved);
+                }
+            }
+        } finally {
+            for (Uri uri : fixtures) if (exists(uri)) resolver.delete(uri, null, null);
+            SQLiteDatabase.deleteDatabase(new File(dir, "picgrab.db"));
+            SQLiteDatabase.deleteDatabase(new File(dir, "transfer_queue.db"));
+            dir.delete();
+        }
+    }
+
     @Test public void twoPhotosMoveBackUndoAndReopenWithoutOriginal() throws Exception {
         File dir = Files.createTempDirectory(app.getCacheDir().toPath(), "moves-").toFile();
         Context isolated = new ContextWrapper(app) {

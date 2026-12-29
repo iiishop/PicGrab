@@ -1,6 +1,6 @@
 import { easing as ease } from './transition'
 import { useLayoutEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { createPortal, flushSync } from 'react-dom'
 import { useReducedMotion } from 'motion/react'
 import { center, src, type Press } from './Gallery'
 import { dock } from './dock'
@@ -9,6 +9,7 @@ import {
   arc,
   distance,
   dropTransform,
+  rank,
   ring,
   topTracker,
   topZones,
@@ -26,12 +27,14 @@ type Props = {
   path: string
   bottom: string
   folders: Directory[]
+  directories: Directory[]
   close: () => void
   create: () => void
   commit: (choice: SortChoice, done: (success: boolean) => void) => void
   covered: boolean
 }
 const shift = (a: Point, b: Point) => `translate(${b.x - a.x}px,${b.y - a.y}px)`
+const asRow = (folder: Directory): Target => ({ folder, x: innerWidth - dockWidth / 2, y: 0, angle: 0 })
 const pos = (p: Point) => ({ left: p.x, top: p.y })
 export function FolderIcon() {
   return (
@@ -222,7 +225,7 @@ function depart(image: HTMLElement, goal: HTMLElement, archive: boolean, reduced
   }).onfinish = () => drop.remove()
 }
 
-export function Sorter({ press, path, bottom, folders, close, create, commit, covered }: Props) {
+export function Sorter({ press, path, bottom, folders, directories, close, create, commit, covered }: Props) {
   const label = (t: Target) =>
     t.action === 'copy'
       ? '复制到根目录'
@@ -246,7 +249,8 @@ export function Sorter({ press, path, bottom, folders, close, create, commit, co
     pic = useRef<HTMLImageElement>(null)
   const list = mode === 'more' || mode === 'list'
   const [snapshot, freeze] = useState(folders)
-  const rows: Target[] = snapshot.map((folder) => ({ folder, x: innerWidth - dockWidth / 2, y: 0, angle: 0 }))
+  const [dockRows, setDockRows] = useState<Target[]>([])
+  const rows: Target[] = list ? snapshot.map(asRow) : dockRows
   useLayoutEffect(() => {
     if (!active.current && !covered && !locked.current) freeze(folders)
   }, [folders, covered])
@@ -361,16 +365,32 @@ export function Sorter({ press, path, bottom, folders, close, create, commit, co
     const origin = { x: start.x - bounds.left, y: start.y - bounds.top }
     const track = tracker(origin, layout.targets)
     const trackTop = fromLongPress && zones.length ? topTracker(origin, zones) : undefined
-    const menu =
-      active.current && snapshot.length > 6
-        ? dock(root.current!, origin, layout.targets, rows, reduced, highlight, setDockEngaged)
-        : undefined
+    // Freeze the tree with the gesture. Mount only the active list, before its first frame.
+    const childrenByParent = new Map<number, Directory[]>()
+    for (const d of directories) {
+      if (d.parentId == null) continue
+      const siblings = childrenByParent.get(d.parentId)
+      if (siblings) siblings.push(d)
+      else childrenByParent.set(d.parentId, [d])
+    }
+    let menu: ReturnType<typeof dock> | undefined
+    function enter(t: Target) {
+      const children = t.more ? snapshot : childrenByParent.get(t.folder!.id)
+      if (!children) return
+      menu?.stop()
+      const items = rank(children).map(asRow)
+      flushSync(() => setDockRows(items))
+      menu = dock(root.current!, origin, layout!.targets, t, items, reduced, highlight, setDockEngaged)
+    }
     const spokes = root.current!.querySelectorAll<HTMLElement>('.spoke')
     function move(e: PointerEvent) {
       if (!active.current || e.pointerId !== id) return
       const p = { x: e.clientX - bounds.left, y: e.clientY - bounds.top }
       const result = track(p)
       const { moved } = result
+      const t = result.selected
+      if (t && (t.more || t.folder) && distance(p, t) <= 36 && !menu?.engaged() && menu?.hub !== t)
+        enter(t)
       const dockSelected = menu && moved ? menu.move(p, result.selected) : undefined
       const inDock = !!(menu && menu.engaged())
       const topSelected = !inDock && moved && trackTop ? trackTop(p) : undefined
@@ -454,6 +474,7 @@ export function Sorter({ press, path, bottom, folders, close, create, commit, co
     }
   }, [layout, zones, covered, list, reduced, fromLongPress])
   const selection = mode === 'drag' ? hover : undefined
+  const parent = selection?.angle === 0 ? snapshot.find(d => d.id === selection.folder?.parentId) : undefined
   const showDragTopZones = fromLongPress && mode === 'drag' && !writing
   const prompt = slow
     ? hover?.action === 'copy'
@@ -496,7 +517,7 @@ export function Sorter({ press, path, bottom, folders, close, create, commit, co
               />
               {selection && (
                 <div className="destination">
-                  <span>{selection.action === 'delete' ? '从应用删除' : path}</span>
+                  <span>{selection.action === 'delete' ? '从应用删除' : (parent?.relativePath ?? path)}</span>
                   <strong>
                     {selection.action === 'copy'
                       ? '复制到根目录 · 原位保留'
@@ -565,7 +586,7 @@ export function Sorter({ press, path, bottom, folders, close, create, commit, co
                 ))}
               </div>
             )}
-            {snapshot.length > 6 && mode === 'drag' && (
+            {dockRows.length > 0 && mode === 'drag' && (
               <>
                 <div className="dock-shade" />
                 <svg className="dock-lines">
