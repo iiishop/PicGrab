@@ -36,6 +36,10 @@ final class PhotoStore extends SQLiteOpenHelper {
     private final Context appContext;
     private final ContentResolver resolver;
 
+    // Session-only visibility. Never delete a ledger row or exclusion because a
+    // volume, private space or selected-photo grant stopped exposing its ID.
+    private Set<Long> unavailable = Collections.emptySet();
+
     PhotoStore(Context context) {
         super(context, new java.io.File(context.getNoBackupFilesDir(), "picgrab.db").getPath(), null, 2);
         appContext = context.getApplicationContext();
@@ -80,6 +84,41 @@ final class PhotoStore extends SQLiteOpenHelper {
         return result;
     }
 
+    JSArray inbox(String theme) {
+        JSArray result = new JSArray();
+        try (Cursor rows = db().rawQuery(Ledger.INBOX, new String[]{theme})) {
+            while (rows.moveToNext()) {
+                if (!unavailable.contains(rows.getLong(0))) result.put(row(rows));
+            }
+        }
+        return result;
+    }
+
+    Set<Long> unavailableIds() { return unavailable; }
+
+    // The discovery watermark says nothing about removals or restores.
+    // Query the collection (which excludes trash), independently of path/date.
+    private Set<Long> missingFromGallery() {
+        List<String> ids = new ArrayList<>();
+        Set<Long> missing = new HashSet<>();
+        try (Cursor rows = db().rawQuery("SELECT media_id FROM photos WHERE assigned_subfolder_id IS NULL", null)) {
+            while (rows.moveToNext()) {
+                missing.add(rows.getLong(0));
+                ids.add(rows.getString(0));
+            }
+        }
+        for (int start = 0; start < ids.size(); start += 400) {
+            List<String> batch = ids.subList(start, Math.min(start + 400, ids.size()));
+            String placeholders = String.join(",", Collections.nCopies(batch.size(), "?"));
+            try (Cursor rows = resolver.query(Media.EXTERNAL_CONTENT_URI, new String[]{Media._ID},
+                    Media._ID + " IN (" + placeholders + ")", batch.toArray(new String[0]), null)) {
+                if (rows == null) throw new IllegalStateException("图库不可用");
+                while (rows.moveToNext()) missing.remove(rows.getLong(0));
+            }
+        }
+        return Collections.unmodifiableSet(missing);
+    }
+
     JSObject config() {
         return one("SELECT initial_time_ms AS initialTimeMs,last_scan_end_ms AS lastScanEndMs," +
                 "active_theme_id AS activeThemeId FROM app_config");
@@ -92,7 +131,7 @@ final class PhotoStore extends SQLiteOpenHelper {
     JSObject state(boolean watching) {
         JSObject config = config();
         return config.put("watching", watching).put("themes", themes())
-                .put("photos", list(Ledger.INBOX, config.optString("activeThemeId","0")));
+                .put("photos", inbox(config.optString("activeThemeId","0")));
     }
 
     JSObject create(String parent, String raw) {
@@ -145,10 +184,12 @@ final class PhotoStore extends SQLiteOpenHelper {
 
     int apply(Scan window, List<JSObject> events) {
         int added = 0;
+        Set<Long> next = unavailable;
         SQLiteDatabase db = db();
         db.beginTransaction();
         try {
             if (window.scan && window.from <= window.to) added = discover(window, events);
+            if (window.scan) next = missingFromGallery();
             if (window.commit == Scan.Commit.INITIAL_ONLY) {
                 db.execSQL("UPDATE app_config SET initial_time_ms=?", new Object[]{window.initial});
             } else if (window.commit == Scan.Commit.WATERMARK) {
@@ -159,6 +200,8 @@ final class PhotoStore extends SQLiteOpenHelper {
         } finally {
             db.endTransaction();
         }
+        unavailable = next;
+        if (events != null) events.removeIf(photo -> unavailable.contains(photo.optLong("mediaId")));
         return added;
     }
 

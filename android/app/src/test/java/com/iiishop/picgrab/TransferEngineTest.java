@@ -423,6 +423,27 @@ public class TransferEngineTest {
         }
     }
 
+    @Test public void unreadableCopyAndOriginalFailBeforeAndAfterHashing() throws Exception {
+        try (JdbcTransferStore store = new JdbcTransferStore(temp.newFile("missing.db"))) {
+            TransferEngine engine = new TransferEngine(store, 0L);
+            engine.enqueue(1L, "A/B", "a.png", "copy", "source", 1L);
+            LocalRootTarget target = new LocalRootTarget(temp.newFolder("empty").toPath());
+            TransferTarget.ContentOpener denied = (copy, source) -> {
+                throw new SecurityException("access revoked");
+            };
+            engine.flush(2L, denied, target, null);
+            assertEquals(1, engine.snapshot(10).failed);
+            assertEquals(1, engine.retryFailed(3L));
+            engine.flush(3L, (copy, source) -> {
+                if (store.findByMediaId(1L).sizeBytes > 0) return denied.open(copy, source);
+                return new ByteArrayInputStream(new byte[]{1});
+            }, target, null);
+            assertEquals(0, engine.snapshot(10).saved);
+            assertEquals(1, engine.snapshot(10).failed);
+            assertEquals("SOURCE_MISSING", store.findByMediaId(1L).lastErrorCode);
+        }
+    }
+
     @Test public void accessDeniedAndUnverifiedWriteNeverReportSuccessAndSupportRetry() throws Exception {
         File dbFile = temp.newFile("transfer_fail.db");
         Path pcRoot = temp.newFolder("pc_root_fail").toPath();
