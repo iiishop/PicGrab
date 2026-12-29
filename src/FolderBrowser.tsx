@@ -1,3 +1,4 @@
+import { DirectoryLabel } from './DirectoryLabel'
 import { useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react'
 import type { Directory } from './native/picgrabPlugin'
 import { FolderIcon } from './Sorter'
@@ -54,7 +55,7 @@ export function FolderBrowser({ directories, active, busy, open, ref }: {
     <div className="panel directory-browser" hidden={!active}>
       <header>
         {history.length > 0 && <button onClick={back}>‹ 返回</button>}
-        <h1 className="path-tail"><bdi>{query ? '搜索结果' : parent?.relativePath ?? '文件夹'}</bdi></h1>
+        <h1><DirectoryLabel path={query ? '搜索结果' : parent?.relativePath ?? '文件夹'} /></h1>
         <small aria-live="polite">{results.length} 个文件夹</small>
       </header>
       <div className="directory-search">

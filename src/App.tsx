@@ -1,3 +1,4 @@
+import { DirectoryLabel } from './DirectoryLabel'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { transition } from './transition'
@@ -32,7 +33,7 @@ function ReceiptMessage({ message }: { message: string }) {
   if (!destination) return <span>{message}</span>
   return (
     <span className="receipt-message">
-      {destination[1]}<span className="path-tail"><bdi>{destination[2]}</bdi></span>
+      {destination[1]}<DirectoryLabel path={destination[2]} />
     </span>
   )
 }
@@ -389,8 +390,8 @@ export default function App() {
                 </button>
               )
             )}
-            <h1 className="directory-path path-tail" title={path}>
-              <bdi>{path}</bdi>
+            <h1 className="directory-path" title={path}>
+              <DirectoryLabel path={path} />
             </h1>
             {selected ? (
               <button className="select-mode" disabled={blocked} onClick={() => select(undefined)}>
@@ -432,7 +433,7 @@ export default function App() {
             )}
             {folders.map((d) => (
               <button data-folder={d.id} key={d.id} disabled={busy} onClick={() => go(d.id)}>
-                <span className="path-tail"><bdi>{d.name}</bdi></span>
+                <DirectoryLabel path={d.name} />
                 <small>{d.photoCount}</small>
               </button>
             ))}

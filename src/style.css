@@ -765,18 +765,32 @@ nav [aria-pressed='true'] svg .folder-body {
   fill: currentColor;
 }
 
-/* Ellipsize at the start. The inner bdi preserves the name’s reading order. */
-.path-tail {
-  direction: rtl;
-  text-align: left;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.path-part {
+  display: flex;
+  min-width: 0;
   white-space: nowrap;
 }
+.path-part bdi {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.path-part i {
+  flex: none;
+}
+small.path-part {
+  font-size: 12px;
+  line-height: 16px;
+  letter-spacing: normal;
+}
 .receipt-message {
-  display: flex;
-  gap: 4px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 4px;
   min-width: 0;
+}
+.receipt-message small {
+  grid-row: 1;
+  grid-column: 1 / -1;
 }
 .library-status {
   flex: 0 0 64px;
