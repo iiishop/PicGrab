@@ -1,0 +1,136 @@
+# /// script
+# dependencies = ["playwright"]
+# ///
+"""Run with uv run tests/browser.py after installing Playwright Chromium and npm ci."""
+
+import subprocess
+from pathlib import Path
+
+from playwright.sync_api import expect, sync_playwright
+
+
+def check_style(browser):
+    page = browser.new_page(viewport={"width": 1440, "height": 900})
+    page.goto("http://127.0.0.1:5231")
+    card = page.locator(".welcome")
+    action = card.locator(".primary")
+    expect(card).to_have_css("border-radius", "24px")
+    expect(card).to_have_css("padding", "32px")
+    expect(action).to_have_css("background-color", "rgb(0, 113, 227)")
+    assert set(
+        action.evaluate("el => getComputedStyle(el).transitionDuration.split(', ')")
+    ) == {"0.5s"}
+    action.hover()
+    expect(action).to_have_css("background-color", "rgb(0, 119, 237)")
+    expect(action).to_have_css("transform", "matrix(1, 0, 0, 1, 0, -2)")
+    field = card.locator("input[type=date]")
+    before = field.bounding_box()
+    page.keyboard.press("Tab")
+    expect(field).to_be_focused()
+    expect(field).to_have_css("outline-width", "2px")
+    assert field.bounding_box() == before
+    page.emulate_media(reduced_motion="reduce")
+    expect(action).to_have_css("transition-duration", "0s")
+    expect(action).to_have_css("transform", "none")
+    action.click()
+    expect(page.locator(".selector")).to_be_visible()
+    expect(page.locator(".panel header").first).to_have_css("height", "48px")
+    expect(page.locator("main")).to_have_css("max-width", "1080px")
+    page.locator(".selector").click()
+    expect(page.get_by_role("button", name="取消")).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(page.locator(".sheet")).to_have_count(0)
+    expect(page.locator(".selector")).to_be_focused()
+    page.close()
+
+
+def exercise(page):
+    page.goto("http://127.0.0.1:5231")
+    page.locator(".primary").click()
+    page.locator(".selector").click()
+    page.locator(".sheet .add").click()
+    page.locator(".editor input").fill("Spring")
+    page.locator(".editor .primary").click()
+    expect(page.locator(".sheet")).to_have_count(0)
+    expect(page.locator(".selector")).to_contain_text("Spring")
+    page.evaluate("""async () => {
+        const {picGrabStore:store} = await import('/src/native/picgrabPlugin.ts')
+        const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="500" height="600"><rect width="500" height="600" fill="teal"/></svg>'
+        window.save = i => store.simulateSave({
+            mediaId:i, addedAtMs:Date.now(), width:500, height:600,
+            uri:'data:image/svg+xml,'+encodeURIComponent(svg), displayName:'test'+i
+        })
+        for(let i=1; i<=12; i++) save(i)
+        save(12)
+        window.calls = 0
+        store.excludePhoto = async () => {
+            calls++
+            await new Promise(resolve => window.finish = resolve)
+            throw Error('模拟失败')
+        }
+    }""")
+    expect(page.locator("figure")).to_have_count(12)
+    expect(page.locator(".photo").first).to_have_css("border-radius", "18px")
+    page.locator(".scroll").first.evaluate("node => node.scrollTop = 360")
+    page.wait_for_function("document.querySelector('.scroll').scrollTop === 360")
+    page.evaluate("requestAnimationFrame(()=>requestAnimationFrame(()=>save(13)))")
+    page.get_by_text("有 1 张新图").click()
+    expect(page.locator("figure")).to_have_count(13)
+    session = page.context.new_cdp_session(page)
+    session.send(
+        "Input.dispatchTouchEvent",
+        {"type": "touchStart", "touchPoints": [{"x": 90, "y": 220}]},
+    )
+    expect(page.locator(".drop")).to_be_visible()
+    session.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+    expect(page.locator(".safe")).to_contain_text("点选去处")
+    page.locator(".drop").click()
+    expect(page.locator(".safe")).to_contain_text("正在隐藏")
+    page.locator(".drop").click()
+    page.evaluate("finish()")
+    expect(page.locator(".sort")).to_have_count(0)
+    expect(page.get_by_role("alert")).to_contain_text("模拟失败")
+    assert page.evaluate("calls") == 1
+    expect(page.locator("figure")).to_have_count(13)
+    expect(page.locator("aside")).to_have_count(0)
+    page.get_by_role("alert").click()
+    page.locator(".photo").first.click()
+    expect(page.locator(".viewer")).to_have_css("background-color", "rgb(0, 0, 0)")
+    page.keyboard.press("Escape")
+    expect(page.locator(".viewer")).to_have_count(0)
+    page.locator("nav button").last.click()
+    expect(page.locator(".folder")).to_have_css("border-radius", "24px")
+    expect(page.locator("nav [aria-pressed=true]")).to_have_css(
+        "color", "rgb(29, 29, 31)"
+    )
+
+
+if __name__ == "__main__":
+    server = subprocess.Popen(
+        [
+            "node",
+            "node_modules/vite/bin/vite.js",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "5231",
+            "--strictPort",
+        ],
+        cwd=Path(__file__).resolve().parents[1],
+    )
+    try:
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch()
+            check_style(browser)
+            exercise(
+                browser.new_page(
+                    viewport={"width": 412, "height": 915},
+                    device_scale_factor=2.625,
+                    has_touch=True,
+                    is_mobile=True,
+                )
+            )
+            browser.close()
+    finally:
+        server.terminate()
+        server.wait()

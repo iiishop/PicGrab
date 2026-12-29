@@ -1,0 +1,179 @@
+import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
+import type { Photo } from '../layout'
+
+export type Theme = { id: number; name: string; createdAtMs: number }
+type ThemeId = { themeId: number }
+type FolderId = { subfolderId: number }
+type MediaId = { mediaId: number }
+export type Subfolder = Theme & ThemeId
+export type SourcePhoto = Photo & MediaId & { displayName: string; addedAtMs: number }
+export type PicGrabPhoto = SourcePhoto & {
+  discoveredAtMs: number
+  assignedSubfolderId: number | null
+  /** Render storedUri ?? uri. uri always identifies the original. */
+  storedUri: string | null
+}
+type Photos = { photos: PicGrabPhoto[] }
+export type PicGrabState = Photos & {
+  initialTimeMs: number | null
+  lastScanEndMs: number | null
+  activeThemeId: number | null
+  watching: boolean
+  themes: Theme[]
+}
+
+export interface PicGrabStore {
+  bootstrap(): Promise<PicGrabState>
+  initialize(options: { initialTimeMs: number }): Promise<PicGrabState>
+  updateInitialTime(options: { newInitialTimeMs: number }): Promise<{ scanned: boolean; addedCount: number }>
+  listThemes(): Promise<{ themes: Theme[] }>
+  createTheme(options: { name: string }): Promise<Theme>
+  setActiveTheme(options: ThemeId): Promise<void>
+  listSubfolders(options: ThemeId): Promise<{ subfolders: Subfolder[] }>
+  createSubfolder(options: ThemeId & { name: string }): Promise<Subfolder>
+  listInboxPhotos(options?: { themeId?: number | null }): Promise<Photos>
+  listSubfolderPhotos(options: FolderId): Promise<Photos>
+  excludePhoto(options: MediaId & ThemeId): Promise<void>
+  undoExcludePhoto(options: MediaId & ThemeId): Promise<void>
+  archivePhoto(options: MediaId & FolderId): Promise<void>
+  undoArchivePhoto(options: MediaId): Promise<void>
+  addListener(event: 'shaftSaved', listener: (photo: PicGrabPhoto) => void): Promise<PluginListenerHandle>
+  addListener(event: 'watchFailed', listener: () => void): Promise<PluginListenerHandle>
+}
+
+const watcher = registerPlugin<PicGrabStore>('ShaftWatcher')
+
+function minute(ms: number) {
+  if (!Number.isSafeInteger(ms) || ms < 0) throw new Error('初始时间无效')
+  return ms - ms % 60000
+}
+
+export function directory(raw: string, siblings: Theme[]) {
+  const name = raw.trim()
+  if (!name || /^\.|\.$|\.\.|[\p{Cc}\\/:*?"<>|]/u.test(name) || new TextEncoder().encode(name).length > 255)
+    throw new Error('目录名称无效')
+  if (siblings.some(item => item.name.toLowerCase() === name.toLowerCase())) throw new Error('目录重名')
+  return name
+}
+
+function newest(a: Theme, b: Theme) {
+  return b.createdAtMs - a.createdAtMs || b.id - a.id
+}
+
+export function createMockPicGrabStore(sources: SourcePhoto[] = []) {
+  let initial: number | null = null
+  let end: number | null = null
+  let active: number | null = null
+  const themes: Theme[] = []
+  const folders: Subfolder[] = []
+  const rows = new Map<number, PicGrabPhoto>()
+  const excluded = new Set<string>()
+  const listeners = new Set<(photo: PicGrabPhoto) => void>()
+
+  function scan(from: number, to: number) {
+    const fresh: PicGrabPhoto[] = []
+    for (const source of sources) {
+      if (source.addedAtMs < from || source.addedAtMs > to || rows.has(source.mediaId)) continue
+      const row = { ...source, discoveredAtMs: Date.now(), assignedSubfolderId: null, storedUri: null }
+      rows.set(source.mediaId, row)
+      fresh.push(row)
+    }
+    return fresh
+  }
+
+  function photos(filter: (row: PicGrabPhoto) => boolean) {
+    return { photos: [...rows.values()].filter(filter).map(row => ({ ...row }))
+      .sort((a, b) => b.addedAtMs - a.addedAtMs || b.mediaId - a.mediaId) }
+  }
+
+  function inbox(themeId?: number | null) {
+    return photos(row => row.assignedSubfolderId === null && !excluded.has(row.mediaId + ':' + themeId))
+  }
+
+  function photo(id: number) {
+    const row = rows.get(id)
+    if (!row) throw new Error('图片不存在')
+    return row
+  }
+
+  function checkTheme(id: number) {
+    if (!themes.some(item => item.id === id)) throw new Error('主题不存在')
+  }
+
+  function boot() {
+    if (initial !== null) {
+      const now = Date.now()
+      scan(Math.max(initial, (end ?? initial) - 60000), now)
+      end = now
+    }
+    return { initialTimeMs: initial, lastScanEndMs: end, activeThemeId: active, watching: initial !== null,
+      themes: [...themes].sort(newest), ...inbox(active) }
+  }
+
+  const store: PicGrabStore = {
+    async bootstrap() { return boot() },
+    async initialize({ initialTimeMs }) {
+      if (initial !== null) throw new Error('已经初始化')
+      initial = minute(initialTimeMs)
+      return boot()
+    },
+    async updateInitialTime({ newInitialTimeMs }) {
+      if (initial === null) throw new Error('请先设置初始时间')
+      const next = minute(newInitialTimeMs)
+      const scanned = next < initial
+      const addedCount = scanned ? scan(next, initial).length : 0
+      initial = next
+      return { scanned, addedCount }
+    },
+    async listThemes() { return { themes: [...themes].sort(newest) } },
+    async createTheme({ name }) {
+      const item = { id: themes.length + 1, name: directory(name, themes), createdAtMs: Date.now() }
+      themes.push(item)
+      return item
+    },
+    async setActiveTheme({ themeId }) { checkTheme(themeId); active = themeId },
+    async listSubfolders({ themeId }) {
+      return { subfolders: folders.filter(item => item.themeId === themeId).sort(newest) }
+    },
+    async createSubfolder({ themeId, name }) {
+      checkTheme(themeId)
+      const siblings = folders.filter(item => item.themeId === themeId)
+      const item = { id: folders.length + 1, themeId, name: directory(name, siblings), createdAtMs: Date.now() }
+      folders.push(item)
+      return item
+    },
+    async listInboxPhotos(options) { return inbox(options?.themeId) },
+    async listSubfolderPhotos({ subfolderId }) { return photos(row => row.assignedSubfolderId === subfolderId) },
+    async excludePhoto({ mediaId, themeId }) {
+      checkTheme(themeId)
+      photo(mediaId)
+      excluded.add(mediaId + ':' + themeId)
+    },
+    async undoExcludePhoto({ mediaId, themeId }) { excluded.delete(mediaId + ':' + themeId) },
+    async archivePhoto({ mediaId, subfolderId }) {
+      const row = photo(mediaId)
+      if (!folders.some(item => item.id === subfolderId)) throw new Error('目录不存在')
+      if (row.assignedSubfolderId !== null && row.assignedSubfolderId !== subfolderId) throw new Error('图片已归档')
+      row.assignedSubfolderId = subfolderId
+      row.storedUri = row.uri
+    },
+    async undoArchivePhoto({ mediaId }) {
+      const row = photo(mediaId)
+      row.assignedSubfolderId = row.storedUri = null
+    },
+    async addListener(event: 'shaftSaved' | 'watchFailed', listener: (photo: PicGrabPhoto) => void) {
+      if (event === 'shaftSaved') listeners.add(listener)
+      return { async remove() { listeners.delete(listener) } }
+    },
+  }
+  return Object.assign(store, {
+    simulateSave(source: SourcePhoto) {
+      sources.push(source)
+      if (initial === null || end === null) return
+      for (const row of scan(Math.max(initial, end - 60000), Date.now()))
+        listeners.forEach(listener => listener({ ...row }))
+    },
+  })
+}
+
+export const picGrabStore: PicGrabStore = Capacitor.getPlatform() === 'android' ? watcher : createMockPicGrabStore()
