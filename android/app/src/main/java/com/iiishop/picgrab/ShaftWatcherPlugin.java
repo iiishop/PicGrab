@@ -37,10 +37,12 @@ public class ShaftWatcherPlugin extends Plugin {
     private ShaftSession session;
     private PhotoStore store;
     private Archives archives;
+    private TransferHub transfers;
 
     @Override public void load() {
         store = new PhotoStore(getContext());
-        archives = new Archives(getContext(), store);
+        transfers = TransferHub.get(getContext());
+        archives = new Archives(getContext(), store, transfers::cancelForUndo);
     }
 
     private boolean hasAccess() {
@@ -204,6 +206,7 @@ public class ShaftWatcherPlugin extends Plugin {
             if (!first && "initialize".equals(call.getMethodName()))
                 throw new IllegalArgumentException("已经初始化");
             archives.recover();
+            transfers.recoverOnBoot();
             close();
             try {
                 observe();
@@ -296,7 +299,17 @@ public class ShaftWatcherPlugin extends Plugin {
     @PluginMethod public void archivePhoto(PluginCall call) {
         run(call, () -> {
             if (!hasAccess()) throw new SecurityException();
-            archives.archive(id(call, "mediaId"), id(call, "subfolderId"));
+            String mediaId = id(call, "mediaId");
+            String subfolderId = id(call, "subfolderId");
+            archives.archive(mediaId, subfolderId);
+            String relativeDir = store.relativePath(subfolderId);
+            JSObject photo = store.one(Ledger.PHOTO + "WHERE media_id=?", mediaId);
+            transfers.enqueue(
+                    Long.parseLong(mediaId),
+                    relativeDir,
+                    photo.optString("displayName"),
+                    photo.isNull("storedUri") ? null : photo.optString("storedUri"),
+                    photo.optString("uri"));
             return null;
         });
     }
@@ -304,7 +317,9 @@ public class ShaftWatcherPlugin extends Plugin {
     @PluginMethod public void undoArchivePhoto(PluginCall call) {
         run(call, () -> {
             if (!hasAccess()) throw new SecurityException();
-            archives.undo(id(call, "mediaId"));
+            String mediaId = id(call, "mediaId");
+            transfers.cancelForUndo(Long.parseLong(mediaId));
+            archives.undo(mediaId);
             return null;
         });
     }
