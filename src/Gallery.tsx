@@ -58,6 +58,7 @@ export function Gallery({ photos, preview, press, origin, hiddenId }: Props) {
     cancel.current()
     tapping.current = true
     const start = point(e),
+      target = e.target as Element,
       node = e.currentTarget,
       id = e.pointerId
     function move(event: globalThis.PointerEvent) {
@@ -81,7 +82,9 @@ export function Gallery({ photos, preview, press, origin, hiddenId }: Props) {
       ? window.setTimeout(() => {
           abort()
           if (!node.isConnected || document.hidden || node.closest('[inert],[hidden]')) return
-          node.setPointerCapture(id)
+          // Transferring implicit touch capture from the frame would emit
+          // lostpointercapture on the first drag and dismiss the sorter.
+          if (!target.hasPointerCapture(id)) node.setPointerCapture(id)
           // Android can retarget the synthesized click to a newly mounted portal.
           const suppress = (event: MouseEvent) => {
             if (event.detail) {

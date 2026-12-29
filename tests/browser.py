@@ -77,12 +77,38 @@ def exercise(page):
     page.get_by_text("有 1 张新图").click()
     expect(page.locator("figure")).to_have_count(13)
     session = page.context.new_cdp_session(page)
-    session.send(
-        "Input.dispatchTouchEvent",
-        {"type": "touchStart", "touchPoints": [{"x": 90, "y": 220}]},
-    )
+    def touch(kind, x=None, y=None):
+        points = [] if x is None else [{"x": x, "y": y}]
+        session.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": points})
+
+    # Slight movement before the long press establishes capture on the inner frame.
+    touch("touchStart", 40, 220)
+    touch("touchMove", 41, 221)
     expect(page.locator(".drop")).to_be_visible()
-    session.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+    touch("touchMove", 60, 250)
+    touch("touchMove", 154, 324)
+    expect(page.locator(".drop.hit")).to_be_visible()
+    touch("touchCancel")
+    expect(page.locator(".sort")).to_have_count(0)
+    assert page.evaluate("calls") == 0
+
+    touch("touchStart", 40, 220)
+    touch("touchMove", 41, 221)
+    expect(page.locator(".drop")).to_be_visible()
+    touch("touchMove", 154, 324)
+    expect(page.locator(".drop.hit")).to_be_visible()
+    assert page.evaluate("calls") == 0
+    touch("touchEnd")
+    expect(page.locator(".safe")).to_contain_text("正在隐藏")
+    assert page.evaluate("calls") == 1
+    page.evaluate("finish()")
+    expect(page.locator(".sort")).to_have_count(0)
+    page.get_by_role("alert").click()
+    page.evaluate("calls = 0")
+
+    touch("touchStart", 90, 220)
+    expect(page.locator(".drop")).to_be_visible()
+    touch("touchEnd")
     expect(page.locator(".safe")).to_contain_text("点选去处")
     page.locator(".drop").click()
     expect(page.locator(".safe")).to_contain_text("正在隐藏")
