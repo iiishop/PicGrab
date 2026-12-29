@@ -219,6 +219,9 @@ small,
   overflow-anchor: none;
   flex: 1;
 }
+.scroll:has(> .gallery) {
+  overflow-anchor: auto;
+}
 h2 span {
   font-size: 17px;
   font-weight: 400;
@@ -277,7 +280,7 @@ figure.placeholder {
 .frame {
   display: grid;
   place-items: center;
-  background: white;
+  background: #e5e5ea;
   font-size: 14px;
   grid-template: minmax(0, 1fr) / minmax(0, 1fr);
 }

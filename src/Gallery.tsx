@@ -1,7 +1,15 @@
 import { transition } from './transition'
 import { Capacitor } from '@capacitor/core'
 import { motion, useReducedMotion } from 'motion/react'
-import { useLayoutEffect, useRef, useState, type PointerEvent } from 'react'
+import {
+  Component,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+  type PointerEvent,
+  type ReactNode,
+} from 'react'
 import { distribute } from './layout'
 import type { PicGrabPhoto as Photo } from './native/picgrabPlugin'
 import { distance, type Point } from './targets'
@@ -16,18 +24,30 @@ export function center(node: Element) {
   const r = node.getBoundingClientRect()
   return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
 }
-export function Picture({ photo }: { photo: Photo }) {
-  const [failed, setFailed] = useState<Photo>()
-  return failed === photo ? (
-    <span>图片无法读取</span>
-  ) : (
-    <img
-      draggable={false}
-      src={src(photo)}
-      loading="lazy"
-      alt={photo.displayName}
-      onError={() => setFailed(photo)}
-    />
+function Picture({ photo, fail }: { photo: Photo; fail: () => void }) {
+  return <img draggable={false} src={src(photo)} loading="lazy" alt={photo.displayName} onError={fail} />
+}
+
+function Thumbnail({
+  photo,
+  ratio,
+  children,
+  onClick,
+  ...button
+}: ComponentProps<'button'> & { photo: Photo; ratio: number }) {
+  const [failed, setFailed] = useState(false)
+  const retryable = button['aria-pressed'] == null
+  return (
+    <button {...button} onClick={failed && retryable ? () => setFailed(false) : onClick}>
+      <div className="frame" style={{ aspectRatio: 1 / ratio }}>
+        {failed ? (
+          <span>图片无法读取{retryable && '，点按重试'}</span>
+        ) : (
+          <Picture photo={photo} fail={() => setFailed(true)} />
+        )}
+      </div>
+      {children}
+    </button>
   )
 }
 
@@ -39,17 +59,54 @@ type Props = {
   hiddenId?: number
   selected?: Map<number, Photo>
 }
+// Browser anchoring can pick the opposite column. Measure the last preview
+// immediately before React mutates the grid, so scrolling never uses a stale offset.
+type AnchorProps = { photos: Photo[]; children: ReactNode }
+class PreviewAnchor extends Component<AnchorProps> {
+  target?: HTMLButtonElement
+
+  getSnapshotBeforeUpdate(previous: AnchorProps) {
+    const node = this.target
+    if (previous.photos === this.props.photos || !node?.isConnected) return null
+    const feed = node.closest('.scroll')
+    if (!feed || feed.scrollTop <= 8) return null
+    const rect = node.getBoundingClientRect()
+    const viewport = feed.getBoundingClientRect()
+    if (rect.bottom <= viewport.top || rect.top >= viewport.bottom) return null
+    return { node, feed, top: rect.top }
+  }
+
+  componentDidUpdate(
+    _props: AnchorProps,
+    _state: unknown,
+    snapshot: ReturnType<PreviewAnchor['getSnapshotBeforeUpdate']>,
+  ) {
+    if (!this.target?.isConnected) this.target = undefined
+    if (!snapshot || !snapshot.node.isConnected) return
+    const { node, feed, top } = snapshot
+    const delta = node.getBoundingClientRect().top - top
+    if (Math.abs(delta) >= 1) feed.scrollTop += delta
+  }
+
+  render() {
+    return <section className="gallery">{this.props.children}</section>
+  }
+}
+
 export function Gallery({ photos, preview, press, origin, hiddenId, selected }: Props) {
   const reduced = useReducedMotion()
   const [columns] = useState(() => new Map<number, number>())
   const [first] = useState(() => new Set(photos.slice(0, 4).map((p) => p.entryId)))
 
+  const anchor = useRef<PreviewAnchor>(null)
   const cancel = useRef(() => {})
   const tapping = useRef(false)
   const pinned = new Map<Photo, number>()
   for (const p of photos) if (columns.has(p.entryId)) pinned.set(p, columns.get(p.entryId)!)
   const items = distribute(photos, pinned)
   useLayoutEffect(() => {
+    // Keep recent column assignments for undo, without retaining every past entry.
+    if (columns.size > photos.length + 256) columns.clear()
     items.forEach((col, i) => col.forEach(({ photo }) => columns.set(photo.entryId, i)))
     first.clear()
   }, [photos])
@@ -134,7 +191,7 @@ export function Gallery({ photos, preview, press, origin, hiddenId, selected }: 
     window.addEventListener('resize', abort)
   }
   return (
-    <section className="gallery">
+    <PreviewAnchor ref={anchor} photos={photos}>
       {items.map((col, index) => (
         <div key={index}>
           {col.map(({ photo, ratio, number }) => {
@@ -161,31 +218,33 @@ export function Gallery({ photos, preview, press, origin, hiddenId, selected }: 
                     : undefined
                 }
               >
-                <button
+                <Thumbnail
+                  key={src(photo)}
+                  photo={photo}
+                  ratio={ratio}
                   className="photo"
                   data-entry={photo.entryId}
                   aria-pressed={selected?.has(photo.entryId)}
                   onContextMenu={(e) => e.preventDefault()}
                   onPointerDown={(e) => begin(e, photo)}
                   onClick={(e) => {
-                    if (!e.detail || tapping.current) preview({ photo, node: e.currentTarget })
+                    if (e.detail && !tapping.current) return
+                    if (!selected && anchor.current) anchor.current.target = e.currentTarget
+                    preview({ photo, node: e.currentTarget })
                   }}
                 >
-                  <div className="frame" style={{ aspectRatio: 1 / ratio }}>
-                    <Picture photo={photo} />
-                  </div>
                   {selected && (
                     <span className="check" aria-hidden>
                       {selected.has(photo.entryId) ? '✓' : ''}
                     </span>
                   )}
-                </button>
+                </Thumbnail>
               </motion.figure>
             )
           })}
         </div>
       ))}
-    </section>
+    </PreviewAnchor>
   )
 }
 
@@ -199,6 +258,7 @@ export function Preview({
   sort?: (p: Press) => void
 }) {
   const reduced = useReducedMotion()
+  const [failed, setFailed] = useState(false)
   const [tools, toggle] = useState(true)
   const { photo, node } = source,
     r = node.getBoundingClientRect(),
@@ -235,7 +295,7 @@ export function Preview({
         }}
         onTap={() => toggle(!tools)}
       >
-        <Picture photo={photo} />
+        {failed ? <span>图片无法读取</span> : <Picture photo={photo} fail={() => setFailed(true)} />}
       </motion.div>
       <header style={{ opacity: +tools }} inert={!tools}>
         <button autoFocus onClick={close}>
