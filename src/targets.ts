@@ -92,7 +92,7 @@ export function dockGeometry(hub: Point, width: number, height: number, count: n
   const slots = Math.min(count, Math.max(1, Math.floor((height - 220) / pitch)))
   const top = Math.max(84, Math.min(height - 136 - slots * pitch, hub.y - (slots * pitch) / 2))
   const bottom = top + slots * pitch
-  return { left, top, bottom, pivot: Math.min(hub.x, left - 86), max: (count - slots) * pitch }
+  return { left, top, bottom, slots, pivot: Math.min(hub.x, left - 86), max: (count - slots) * pitch }
 }
 
 export function dockHit(g: ReturnType<typeof dockGeometry>, p: Point, offset: number, previous: number) {
