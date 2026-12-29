@@ -58,3 +58,18 @@ test('new ledger objects retain column after removal and undo', () => {
     })
   }
 })
+
+test('short drags and overshoot select the nearest drop, with a stable boundary and neutral center', () => {
+  const origin = { x: 206, y: 457 }
+  const { targets } = ring(origin, bounds, folders)
+  const hit = tracker(origin, targets)
+  const up = targets.find(t => t.angle === 0)
+  const right = targets.find(t => t.angle === 45)
+  assert.equal(hit({ x: 206, y: 400 }).selected, up)
+  assert.equal(hit({ x: 206, y: 310 }).selected, up)
+  assert.equal(hit({ x: 245, y: 365 }).selected, up)
+  assert.equal(hit({ x: 260, y: 375 }).selected, right)
+  assert.equal(hit(origin).selected, undefined)
+  assert.equal(hit({ x: 206, y: 510 }).selected.angle, 180)
+  assert.equal(hit({ x: 206, y: 650 }).selected, undefined)
+})

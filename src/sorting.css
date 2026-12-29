@@ -148,3 +148,92 @@
 .safe:has(.hit) .cancel {
   color: var(--text);
 }
+
+/* Keep the light behind the ring and the caption in the cancel button's space. */
+.selection-light {
+  position: absolute;
+  inset: auto 0 calc(-1 * var(--bottom));
+  height: calc(148px + var(--bottom));
+  overflow: hidden;
+  pointer-events: none;
+  background: linear-gradient(transparent, #dfedff 60%, #f4f9ff);
+  opacity: 0;
+  transform: translateY(12px);
+  transition: opacity 150ms ease-out, transform 150ms ease-out;
+}
+.selection-light[data-active='true'] {
+  opacity: 1;
+  transform: none;
+  transition-duration: 190ms;
+}
+.selection-light .glow {
+  position: absolute;
+  inset: 0 -25%;
+  background:
+    radial-gradient(ellipse 28% 6% at 50% 100%, white 24%, transparent),
+    radial-gradient(ellipse 27% 56% at 50% 100%, #b7f6ff, transparent),
+    radial-gradient(ellipse 39% 90% at 50% 100%, #489eff, transparent),
+    radial-gradient(ellipse 36% 62% at 74% 100%, #a8a0ff, transparent);
+  transition: transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.selection-light .glow::before {
+  content: '';
+  position: absolute;
+  inset: 54px 26% auto;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, #92eaff, white, #92eaff, transparent);
+  box-shadow: 0 0 16px 3px #74dfff80;
+  border-radius: 50%;
+}
+.destination {
+  position: absolute;
+  inset: 94px 24px auto;
+  text-align: center;
+  color: #102e55;
+  text-shadow: 0 1px 6px #ffffffb3;
+}
+.destination > * {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.destination span {
+  font-size: 13px;
+  line-height: 18px;
+}
+.destination strong {
+  font-size: 20px;
+  line-height: 28px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .selection-light {
+    transform: none;
+  }
+}
+
+.sort-light {
+  position: fixed;
+  pointer-events: none;
+  z-index: 50;
+  translate: -50% -50%;
+  border-radius: 50%;
+}
+.sort-light.gather {
+  width: 72vw;
+  height: 3px;
+  background: linear-gradient(90deg, transparent, #72edff, white 40% 60%, #72edff, transparent);
+  box-shadow: 0 0 9px #8affff, 0 0 18px #318fff;
+}
+.sort-light.trail {
+  width: 38px;
+  height: 38px;
+  background: radial-gradient(white 8%, #b6fbff 24%, #2bbcff99 48%, transparent 70%);
+  box-shadow: 0 0 14px #297aff70;
+}
+.sort-light.arrival {
+  width: 68px;
+  height: 68px;
+  border: 2px solid white;
+  box-shadow: 0 0 5px #65faff, 0 0 15px #147eff, inset 0 0 9px #49dbff;
+}

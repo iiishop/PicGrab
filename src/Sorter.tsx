@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useReducedMotion } from 'motion/react'
 import { center, point, src, type Press } from './Gallery'
-import { arc, distance, ring, tracker, type Point, type Target } from './targets'
+import { arc, distance, dropTransform, ring, tracker, type Point, type Target } from './targets'
 import type { Subfolder, Theme } from './native/picgrabPlugin'
 
 type Props = {
@@ -39,7 +39,27 @@ export function FolderIcon() {
   )
 }
 
-// Keep only the two composited layers after the ledger acknowledges the action.
+// The portal may close immediately. These decorative layers own their lifetimes.
+function light(kind: 'gather' | 'trail' | 'arrival', p: Point, frames: Keyframe[], duration: number, delay = 0) {
+  const layer = document.createElement('div')
+  layer.className = 'sort-light ' + kind
+  layer.setAttribute('aria-hidden', 'true')
+  layer.style.left = p.x + 'px'
+  layer.style.top = p.y + 'px'
+  document.body.append(layer)
+  const animation = layer.animate(frames, { duration, delay, easing: ease, fill: 'both' })
+  animation.onfinish = animation.oncancel = () => layer.remove()
+}
+
+function gather(glow: HTMLElement) {
+  const { left, width, top } = glow.getBoundingClientRect()
+  light('gather', { x: left + width / 2, y: top + 55 }, [
+    { transform: 'scale(1, 1)', opacity: 0.6 },
+    { transform: 'scale(.28, 2.5)', opacity: 1, offset: 0.68 },
+    { transform: 'scale(.07, 3)', opacity: 0 },
+  ], 220)
+}
+
 function depart(image: HTMLElement, goal: HTMLElement, archive: boolean, reduced: boolean) {
   const s = center(image),
     d = center(goal)
@@ -67,13 +87,24 @@ function depart(image: HTMLElement, goal: HTMLElement, archive: boolean, reduced
     pic = copy(image, s)
   const duration = reduced ? 100 : 500
   if (!reduced) {
-    pic.animate(
-      archive
-        ? arc(s, d, { x: innerWidth / 2, y: innerHeight / 2 })
-        : [{ transform: 'none' }, { transform: 'translateY(28px) scale(.72)' }],
-      { duration, easing: ease, fill: 'forwards' },
-    )
-    if (archive)
+    const path = archive
+      ? arc(s, d, { x: innerWidth / 2, y: innerHeight / 2 })
+      : [{ transform: 'none' }, { transform: 'translateY(28px) scale(.72)' }]
+    pic.animate(path, { duration, easing: ease, fill: 'forwards' })
+    if (archive) {
+      // Reuse the exact flight curve, with progressively dimmer delayed samples.
+      for (let i = 0; i < 4; i++) {
+        const frames = path.map((frame, index) => ({
+          ...frame,
+          opacity: Math.sin(Math.PI * index / (path.length - 1)) * (1 - i * 0.2),
+        }))
+        light('trail', s, frames, duration, 24 + i * 28)
+      }
+      light('arrival', d, [
+        { transform: 'scale(.7)', opacity: 0 },
+        { transform: 'scale(1)', opacity: 1, offset: 0.28 },
+        { transform: 'scale(1.85)', opacity: 0 },
+      ], 260, 440)
       drop.animate(
         [
           { transform: 'scale(1.06)' },
@@ -83,6 +114,7 @@ function depart(image: HTMLElement, goal: HTMLElement, archive: boolean, reduced
         ],
         { delay: 440, duration: 210 },
       )
+    }
   }
   const delay = archive && !reduced ? 400 : 0
   pic.animate([{ opacity: 1 }, { opacity: 0 }], {
@@ -148,6 +180,8 @@ export function Sorter({ press, theme, folders, close, create, commit, covered }
     }
     locked.current = true
     highlight(t)
+    const glow = root.current?.querySelector<HTMLElement>('.selection-light .glow')
+    if (mode === 'drag' && t.folder && !reduced && glow) gather(glow)
     write(true)
     const timer = window.setTimeout(() => wait(true), 200)
     commit(t.folder, (success) => {
@@ -192,12 +226,16 @@ export function Sorter({ press, theme, folders, close, create, commit, covered }
       interrupt()
     }
     const track = tracker(start, layout.targets)
+    const spokes = root.current!.querySelectorAll<HTMLElement>('.spoke')
     function move(e: PointerEvent) {
       if (!active.current || e.pointerId !== id) return
       const p = point(e),
         { moved, selected } = track(p)
       highlight(selected)
       if (moved && !reduced && pic.current) {
+        spokes.forEach((spoke, i) => {
+          spoke.style.transform = dropTransform(start, p, layout!.targets[i])
+        })
         pic.current.getAnimations().forEach((a) => a.cancel())
         const k = Math.min(1, 28 / (distance(p, layout!) || 1))
         pic.current.style.transform = `translate(${(p.x - layout!.x) * k}px,${(p.y - layout!.y) * k}px)`
@@ -258,6 +296,7 @@ export function Sorter({ press, theme, folders, close, create, commit, covered }
       window.removeEventListener('keydown', back)
     }
   }, [layout, covered, list, reduced])
+  const selection = mode === 'drag' && !writing ? hover : undefined
   const prompt = slow
     ? hover?.folder
       ? '正在归档…'
@@ -266,7 +305,7 @@ export function Sorter({ press, theme, folders, close, create, commit, covered }
       ? hover.more
         ? '松手查看更多'
         : hover.folder
-          ? '松手归档到 ' + short(theme.name) + ' / ' + short(hover.folder.name)
+          ? ''
           : '仅从' + short(theme.name) + '隐藏，原图保留'
       : mode === 'drag'
         ? '拖到去处，松手确认'
@@ -286,6 +325,20 @@ export function Sorter({ press, theme, folders, close, create, commit, covered }
       >
         {layout && !list && (
           <>
+            <div className="selection-light" data-active={!!selection} aria-live="polite" aria-atomic="true">
+              <div
+                className="glow"
+                style={{ transform: selection && !reduced ? `translateX(${(selection.x - layout.x) * 0.8}px)` : undefined }}
+              />
+              {selection && (
+                <div className="destination">
+                  <span>{theme.name}</span>
+                  <strong>
+                    {selection.folder?.name ?? (selection.more ? '查看更多文件夹' : '从此主题隐藏 · 原图保留')}
+                  </strong>
+                </div>
+              )}
+            </div>
             <header>
               <strong aria-live="polite">{prompt}</strong>
               {!writing && (
@@ -338,7 +391,7 @@ export function Sorter({ press, theme, folders, close, create, commit, covered }
               )
             })}
             {!writing && (
-              <button className="cancel" onClick={() => cancel()}>
+              <button className="cancel" hidden={!!selection} onClick={() => cancel()}>
                 取消
               </button>
             )}

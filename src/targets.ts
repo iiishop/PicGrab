@@ -34,16 +34,44 @@ export function ring(
 }
 
 export function tracker(start: Point, targets: Target[]) {
-  let blocked = targets.find((t) => distance(t, start) <= 38)
+  const initial = targets.find((t) => distance(t, start) <= 38)
+  let blocked = initial
   let selected: Target | undefined
   let moved = false
   return (point: Point) => {
     if (blocked && distance(blocked, point) > 38) blocked = undefined
-    moved ||= distance(start, point) >= 12
-    if (moved && (!selected || distance(point, selected) > 38))
-      selected = targets.find((t) => t !== blocked && distance(point, t) <= 32)
+    const travel = distance(start, point)
+    moved ||= travel >= 12
+    // Score the original positions so moving the artwork cannot change the hit.
+    let next: Target | undefined
+    let best = Infinity
+    if (moved) {
+      for (const t of targets) {
+        if (t === blocked) continue
+        const d = distance(point, t)
+        const radius = t === initial || travel < 32 ? 32 : 56
+        if (d > radius + (t === selected ? 6 : 0)) continue
+        const score = d - (t === selected ? 8 : 0)
+        if (score < best) {
+          best = score
+          next = t
+        }
+      }
+    }
+    selected = next
     return { moved, selected }
   }
+}
+
+export function dropTransform(start: Point, point: Point, target: Target) {
+  const dx = point.x - start.x, dy = point.y - start.y
+  const travel = Math.hypot(dx, dy)
+  const dot = dx * (target.x - start.x) + dy * (target.y - start.y)
+  const alignment = Math.max(0, dot / (travel * distance(start, target) || 1))
+  const strength = Math.min(1, travel / 104)
+  const pull = strength * alignment ** 2
+  const speed = (2 * strength + 9 * pull) / (travel || 1)
+  return `translate(${dx * speed}px,${dy * speed}px) scale(${1 + 0.09 * pull})`
 }
 
 export function arc(s: Point, d: Point, screen: Point) {
