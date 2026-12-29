@@ -161,7 +161,7 @@ def exercise(page):
     page.keyboard.press("Escape")
     expect(page.locator(".viewer")).to_have_count(0)
     expect(page.locator(".directory-strip")).to_contain_text("Sky")
-    expect(page.locator("nav button")).to_have_count(2)
+    expect(page.locator("nav button")).to_have_text(["分拣", "文件夹", "传输"])
     transfer = page.get_by_role("button", name="传输", exact=True)
     transfer.click()
     expect(transfer).to_have_attribute("aria-pressed", "true")

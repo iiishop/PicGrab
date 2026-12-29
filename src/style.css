@@ -878,3 +878,56 @@ nav [aria-pressed='true'] svg .folder-body {
 .folder-conflict .replace {
   color: #bd2424;
 }
+
+.directory-search,
+.directory-item,
+.directory-item button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.directory-search {
+  padding: 16px 20px 12px;
+}
+.directory-search input,
+.directory-item {
+  background: var(--color-card-white);
+}
+.directory-list {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+  padding: 0 20px 24px;
+}
+.directory-item {
+  margin-bottom: 8px;
+  padding: 0 12px;
+  border-radius: var(--radius-inputs);
+}
+.directory-item button:first-child {
+  flex: 1;
+  min-width: 0;
+  min-height: 64px;
+  padding: 10px 0;
+  text-align: left;
+  border-radius: 8px;
+}
+.directory-item span {
+  flex: 1;
+  min-width: 0;
+}
+.directory-item svg,
+.directory-item button + button,
+.directory-search button {
+  color: var(--color-system-blue);
+  flex: none;
+}
+.directory-item button + button {
+  font-size: 14px;
+  border-radius: 0;
+  border-left: 1px solid var(--line);
+  padding-left: 12px;
+}
+.directory-browser header small {
+  white-space: nowrap;
+}

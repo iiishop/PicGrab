@@ -99,6 +99,11 @@ def exercise(page):
     drag("收藏", (210, 370))
     drag("收藏", folder("风景"))
     expect(folder("收藏")).to_have_count(0)
+    page.locator("nav").get_by_text("文件夹").tap()
+    page.get_by_label("搜索全部文件夹").fill("夜空")
+    moved = page.locator(".directory-item").filter(has_text="风景/星海")
+    expect(moved).to_contain_text("2 张")
+    page.locator("nav").get_by_text("分拣").tap()
     drag("风景", (409, center(folder("风景"))[1]), "Cancel")
     assert strip.evaluate("e=>e.scrollLeft") > 30
     strip.evaluate("e=>e.scrollLeft=0")
@@ -109,6 +114,95 @@ def exercise(page):
     send("End")
     assert strip.evaluate("e=>e.scrollLeft") > 30
     expect(page.locator(".directory-path")).to_have_text("根目录")
+
+
+def exercise_browser(page):
+    page.set_default_timeout(4500)
+    page.goto("http://127.0.0.1:5233")
+    page.locator(".primary").click()
+    page.evaluate("""async () => {
+        const {picGrabStore:s} = await import('/src/native/picgrabPlugin.ts')
+        await s.importDirectories({paths:['甲/头像','乙/头像',
+            ...Array.from({length:48}, (_,i) => '素材'+i+'/插画')]})
+        const dirs = (await s.listDirectories()).directories
+        for (let mediaId=1; mediaId<=22; mediaId++) {
+            s.simulateSave({mediaId, addedAtMs:Date.now(), width:160, height:180,
+                uri:'data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="160" height="180"/>'),
+                displayName:'image'+mediaId})
+            if (mediaId <= 2) {
+                const parent = mediaId===1 ? '甲' : '乙'
+                for (const path of [parent, parent+'/头像'])
+                    await s.sortPhoto({mediaId,targetDirectoryId:dirs.find(d=>d.relativePath===path).id})
+            }
+        }
+        window.enqueues = 0
+        const hook = window.__picgrabMockTransfer
+        const enqueue = hook.enqueue
+        hook.enqueue = (...args) => { window.enqueues++; return enqueue(...args) }
+    }""")
+    expect(page.locator(".photo")).to_have_count(20)
+    feed = page.locator(".scroll").first
+    feed.evaluate("e=>e.scrollTop=360")
+    nav = page.locator("nav")
+    folders = nav.get_by_text("文件夹", exact=True)
+    folders.tap()
+    listing = page.locator(".directory-list")
+    search = page.get_by_label("搜索全部文件夹")
+    expect(listing.locator(".directory-item")).to_have_count(50)
+    top = listing.evaluate("e=>e.scrollTop=e.scrollHeight-e.clientHeight")
+    assert top > 1000
+    page.get_by_label("浏览 素材47 的子目录", exact=True).tap()
+    expect(listing).to_contain_text("插画")
+    page.keyboard.press("Escape")
+    assert listing.evaluate("e=>e.scrollTop") == top
+    search.fill("素材")
+    listing.evaluate("e=>e.scrollTop=840")
+    listing.locator(".directory-item").filter(has_text="素材15").locator("button").first.tap()
+    expect(page.locator(".directory-path")).to_have_text("素材15")
+    page.get_by_text("‹ 文件夹", exact=True).tap()
+    expect(search).to_have_value("素材")
+    assert listing.evaluate("e=>e.scrollTop") == 840
+    search.fill("像")
+    rows = listing.locator(".directory-item")
+    expect(rows).to_have_count(2)
+    for parent, media in [("乙", 2), ("甲", 1)]:
+        row = rows.filter(has_text=parent)
+        expect(row).to_contain_text("1 张")
+        row.tap()
+        expect(page.locator(".directory-path")).to_have_text(parent + "/头像")
+        expect(page.locator(".photo")).to_have_count(1)
+        expect(page.get_by_alt_text("image"+str(media), exact=True)).to_be_visible()
+        page.evaluate("window.dispatchEvent(new Event('picgrab-back', {cancelable:true}))")
+        expect(search).to_have_value("像")
+    page.get_by_text("取消", exact=True).tap()
+    assert listing.evaluate("e=>e.scrollTop") == top
+    nav.get_by_text("分拣", exact=True).tap()
+    expect(page.locator(".photo")).to_have_count(20)
+    assert feed.evaluate("e=>e.scrollTop") == 360
+    assert page.evaluate("enqueues") == 0
+
+    folders.tap()
+    search.fill("头像")
+    rows.filter(has_text="甲").locator("button").first.tap()
+    page.get_by_text("＋ 新建").tap()
+    page.locator(".editor input").fill("精选")
+    page.locator(".editor .primary").tap()
+    page.locator(".photo").tap()
+    page.locator(".viewer").get_by_text("分拣").tap()
+    page.locator(".safe .row").filter(has_text="精选").tap()
+    expect(page.locator(".sort")).to_have_count(0)
+    expect(page.locator(".directory-strip")).to_contain_text("精选1")
+    folders.tap()
+    expect(rows.filter(has_text="甲")).to_contain_text("0 张")
+    search.fill("精选")
+    expect(rows).to_contain_text("甲/头像")
+    expect(rows).to_contain_text("1 张")
+    rows.tap()
+    expect(page.locator(".photo").get_by_alt_text("image1", exact=True)).to_be_visible()
+    nav.get_by_text("分拣", exact=True).tap()
+    expect(page.locator(".directory-path")).to_have_text("根目录")
+    assert feed.evaluate("e=>e.scrollTop") == 360
+    page.close()
 
 
 if __name__ == "__main__":
@@ -122,6 +216,7 @@ if __name__ == "__main__":
             try:
                 page = browser.new_page(viewport=size, has_touch=True, is_mobile=True, **video)
                 page.set_default_timeout(4500)
+                exercise_browser(browser.new_page(viewport=size, has_touch=True, is_mobile=True))
                 exercise(page)
                 page.close()
             finally:

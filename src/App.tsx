@@ -17,6 +17,7 @@ import type { ComputerDraft } from './native/computer'
 import { Transfer } from './Transfer'
 import { Sorter, FolderIcon, type SortChoice } from './Sorter'
 import { FolderConflict, useFolderDrag } from './FolderDrag'
+import { FolderBrowser } from './FolderBrowser'
 import { useLibrary } from './useLibrary'
 
 type Receipt = {
@@ -33,8 +34,14 @@ type Receipt = {
 let sequence = 0
 
 export default function App() {
-  const [tab, switchTab] = useState<'inbox' | 'transfer'>('inbox')
-  const inbox = tab === 'inbox'
+  const [tab, switchTab] = useState<'inbox' | 'folders' | 'transfer'>('inbox')
+  const browser = useRef<{ back: () => boolean }>(null)
+  const [visit, setVisit] = useState<{
+    target: number
+    scope: { directoryId: number | null; deferred: boolean }
+  }>()
+  const savedTop = useRef<number | null>(null)
+  const inbox = tab === 'inbox' || !!visit
   const [computerDraft, setComputerDraft] = useState<ComputerDraft>()
   const [savingComputer, setSavingComputer] = useState(false)
   const [source, preview] = useState<Source>()
@@ -86,12 +93,39 @@ export default function App() {
   function go(id: number | null, deferred = false) {
     void run(() => refresh({ directoryId: id, deferred }))
   }
+  function openFolder(target: number) {
+    void run(async () => {
+      if (await refresh({ directoryId: target, deferred: false })) {
+        setVisit({ target, scope: lib.scope })
+      }
+    })
+  }
+  function navigate(next: typeof tab) {
+    if (!visit) {
+      if (tab === 'inbox' && next !== tab) savedTop.current = feed.current?.scrollTop ?? 0
+      return switchTab(next)
+    }
+    void run(async () => {
+      const previous = visit.scope.directoryId
+      const removed = previous !== null && !state?.directories.some(d => d.id === previous)
+      if (await refresh(removed ? { directoryId: null, deferred: false } : visit.scope)) {
+        setVisit(undefined)
+        switchTab(next)
+      }
+    })
+  }
   useLayoutEffect(() => {
     feed.current?.scrollTo(0, 0)
     read(false)
     tell('')
     warn('')
-  }, [directoryId, deferred])
+  }, [directoryId, deferred, visit])
+  useLayoutEffect(() => {
+    if (tab !== 'inbox' || savedTop.current === null) return
+    feed.current?.scrollTo(0, savedTop.current)
+    read(savedTop.current > 8)
+    savedTop.current = null
+  }, [tab])
   const opener = useRef<HTMLElement | null>(null)
   useLayoutEffect(() => {
     if (!modal) opener.current?.focus({ preventScroll: true })
@@ -109,6 +143,9 @@ export default function App() {
       preview(undefined)
       sort(undefined)
       record([])
+      setVisit(undefined)
+      savedTop.current = null
+      switchTab('inbox')
       create(undefined)
       configure(false)
       ask(undefined)
@@ -139,7 +176,7 @@ export default function App() {
   }, [records])
   useEffect(() => {
     function back(e: Event) {
-      if ((e instanceof KeyboardEvent && e.key !== 'Escape') || (press && !creation)) return
+      if ((e instanceof KeyboardEvent && (e.key !== 'Escape' || e.isComposing)) || (press && !creation)) return
       if (drag.cancel()) return e.preventDefault()
       if (collision) ask(undefined)
       else if (busy || (tab === 'transfer' && savingComputer)) e.preventDefault()
@@ -148,7 +185,10 @@ export default function App() {
       else if (settings) configure(false)
       else if (all) expand(false)
       else if (tab === 'transfer' && computerDraft !== undefined) setComputerDraft(undefined)
-      else if (!inbox) switchTab('inbox')
+      else if (visit && directoryId === visit.target) navigate('folders')
+      else if (tab === 'folders' && !visit) {
+        if (!browser.current?.back()) switchTab('inbox')
+      } else if (!inbox) switchTab('inbox')
       else if (current || deferred) go(current?.parentId ?? null)
       else return
       e.preventDefault()
@@ -320,7 +360,9 @@ export default function App() {
         )}
         <div className="panel" hidden={!inbox}>
           <header>
-            {(current || deferred) && (
+            {visit && directoryId === visit.target ? (
+              <button disabled={busy} onClick={() => navigate('folders')}>‹ 文件夹</button>
+            ) : (current || deferred) && (
               <button disabled={busy} aria-label="上一级" data-up={current ? true : undefined} onClick={() => go(current?.parentId ?? null)}>
                 ‹ 返回
               </button>
@@ -374,7 +416,9 @@ export default function App() {
             ) : (
               <div className="empty">
                 <p>{deferred ? '没有暂缓的图片' : current ? '本层还没有图片' : '暂无待分拣图片'}</p>
-                {(current || deferred) && (
+                {visit && directoryId === visit.target ? (
+                  <button className="primary" disabled={busy} onClick={() => navigate('folders')}>返回文件夹</button>
+                ) : (current || deferred) && (
                   <button className="primary" disabled={busy} onClick={() => go(current?.parentId ?? null)}>
                     返回上一级
                   </button>
@@ -395,6 +439,8 @@ export default function App() {
             </button>
           )}
         </div>
+        <FolderBrowser ref={browser} directories={state.directories} active={tab === 'folders' && !visit}
+          busy={busy} open={openFolder} />
         <div className="panel" hidden={tab !== 'transfer'}>
           <Transfer
             active={tab === 'transfer'}
@@ -421,7 +467,7 @@ export default function App() {
           />
         </div>
         <nav aria-label="主导航">
-          <button aria-pressed={inbox} onClick={() => switchTab('inbox')}>
+          <button disabled={busy} aria-pressed={tab === 'inbox'} onClick={() => navigate('inbox')}>
             <svg
               aria-hidden="true"
               width="22"
@@ -438,7 +484,11 @@ export default function App() {
             </svg>
             分拣
           </button>
-          <button aria-pressed={tab === 'transfer'} onClick={() => switchTab('transfer')}>
+          <button disabled={busy} aria-pressed={tab === 'folders'} onClick={() => navigate('folders')}>
+            <FolderIcon />
+            文件夹
+          </button>
+          <button disabled={busy} aria-pressed={tab === 'transfer'} onClick={() => navigate('transfer')}>
             <svg
               aria-hidden="true"
               width="22"
